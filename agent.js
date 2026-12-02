@@ -398,6 +398,19 @@ async function start() {
 🌍 Environment: ${CONFIG.NODE_ENV}
 ============================================================
   `);
+
+  // Taşıma/bakım anahtarı. Varsayılan AÇIK: değişken tanımsızsa davranış eskisi gibi,
+  // dolayısıyla mevcut ortamlar bundan etkilenmez.
+  //
+  // Neden gerekli: iki ortam (Render + Railway) bir süre paralel çalışacak. İki agent.js
+  // aynı anda Migros'a giderse 15 dakika kuralı yüzünden oturum kilitlenir ve günlük rapor
+  // maili iki kez atılır. Zamanlayıcıyı yalnızca TEK ortamda açık tutmak için bu anahtar var.
+  if (process.env.AGENT_ENABLED === 'false') {
+    console.log('⏸  AGENT_ENABLED=false — zamanlayıcı başlatılmadı.');
+    console.log('   Veri çekme ve günlük e-posta bu ortamda KAPALI (server.js etkilenmez).');
+    return;
+  }
+
   try {
     await initDatabase();
     startScheduler();
