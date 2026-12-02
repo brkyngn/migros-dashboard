@@ -23,6 +23,14 @@ const NAV_GROUPS: NavGroup[] = [
     ],
   },
   {
+    id: 'eticaret', icon: '🛍️', label: 'E-Ticaret',
+    items: [
+      { id: 'ecom-trendyol', icon: '🟠', label: 'Trendyol' },
+      { id: 'ecom-shopify',  icon: '🐱', label: 'KittyCady.com' },
+      { id: 'ecom-kanallar', icon: '⚖️', label: 'Kanal Karşılaştırma' },
+    ],
+  },
+  {
     id: 'finans', icon: '💰', label: 'Finans',
     items: [
       { id: 'expenses',         icon: '🧾', label: 'Giderler' },
@@ -45,7 +53,7 @@ function loadOpenState(): Record<string, boolean> {
     const raw = localStorage.getItem(LS_KEY);
     if (raw) return JSON.parse(raw);
   } catch { /* yoksay */ }
-  return { migros: true, finans: true };
+  return { migros: true, eticaret: true, finans: true };
 }
 
 interface Props { current: Page; onChange: (p: Page) => void; isOpen?: boolean; }

@@ -1,0 +1,534 @@
+// E-Ticaret modülü: Trendyol + Shopify (kittycady.com) satış raporları.
+//
+// Migros tarafıyla aynı deseni izler: veri API'den çekilip Postgres'e yazılır,
+// raporlar veritabanından okunur. Canlı API sorgusu yapılmaz — Trendyol tek
+// istekte en fazla 2 hafta veriyor ve günlük/haftalık/aylık geçmiş raporlar
+// her sayfa açılışında API kotası yakardı.
+//
+// ÖNEMLİ — KDV: Trendyol ve Shopify tutarları KDV DÂHİL gelir, Migros'un
+// NetSalesValue'su KDV HARİÇ. Kanal karşılaştırmasında elma-elma olması için
+// her şeyi KDV hariç'e çeviriyoruz (bkz. netKdvsizSQL).
+
+const KDV_VARSAYILAN = 20;
+
+// ---------------------------------------------------------------- tablolar
+
+async function initializeEcomTables(pool) {
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS ecom_siparis (
+      id          SERIAL PRIMARY KEY,
+      kanal       TEXT NOT NULL,
+      siparis_no  TEXT NOT NULL,
+      paket_no    TEXT,
+      tarih       TIMESTAMPTZ NOT NULL,
+      durum       TEXT,
+      iptal       BOOLEAN DEFAULT FALSE,
+      iade        BOOLEAN DEFAULT FALSE,
+      brut        NUMERIC(14,2) DEFAULT 0,
+      indirim     NUMERIC(14,2) DEFAULT 0,
+      kargo_gelir NUMERIC(14,2) DEFAULT 0,
+      vergi       NUMERIC(14,2) DEFAULT 0,
+      iade_tutar  NUMERIC(14,2) DEFAULT 0,
+      odenen      NUMERIC(14,2) DEFAULT 0,
+      komisyon    NUMERIC(14,2) DEFAULT 0,
+      kdv_orani   NUMERIC(6,2)  DEFAULT ${KDV_VARSAYILAN},
+      sehir       TEXT,
+      para_birimi TEXT DEFAULT 'TRY',
+      guncellendi TIMESTAMPTZ DEFAULT NOW(),
+      UNIQUE (kanal, siparis_no)
+    );
+  `);
+
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS ecom_kalem (
+      id         SERIAL PRIMARY KEY,
+      siparis_id INT REFERENCES ecom_siparis(id) ON DELETE CASCADE,
+      kanal      TEXT NOT NULL,
+      tarih      TIMESTAMPTZ NOT NULL,
+      sku        TEXT,
+      urun_adi   TEXT,
+      adet       INT DEFAULT 0,
+      brut       NUMERIC(14,2) DEFAULT 0,
+      indirim    NUMERIC(14,2) DEFAULT 0,
+      odenen     NUMERIC(14,2) DEFAULT 0,
+      komisyon_orani NUMERIC(6,2),
+      komisyon   NUMERIC(14,2) DEFAULT 0,
+      kdv_orani  NUMERIC(6,2) DEFAULT ${KDV_VARSAYILAN}
+    );
+  `);
+
+  // Raporlar hep tarih + kanal üzerinden filtreliyor.
+  await pool.query(`CREATE INDEX IF NOT EXISTS ix_ecom_siparis_tarih ON ecom_siparis (kanal, tarih)`);
+  await pool.query(`CREATE INDEX IF NOT EXISTS ix_ecom_kalem_tarih   ON ecom_kalem   (kanal, tarih)`);
+  await pool.query(`CREATE INDEX IF NOT EXISTS ix_ecom_kalem_siparis ON ecom_kalem   (siparis_id)`);
+
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS ecom_ayar (
+      anahtar TEXT PRIMARY KEY,
+      deger   TEXT,
+      aciklama TEXT
+    );
+  `);
+
+  // Komisyon Trendyol'da satır bazında API'den geliyor. Kargo ve Shopify
+  // ödeme komisyonu API'de YOK; buradan ayarlanır (0 = hesaba katma).
+  const varsayilanlar = [
+    ['trendyol_kargo_birim', '0',  'Trendyol paket başına kargo maliyeti (TL). Kargo satıcıya ait.'],
+    ['shopify_kargo_birim',  '0',  'kittycady.com sipariş başına kargo maliyeti (TL, Nestro).'],
+    ['shopify_komisyon_orani', '0', 'Shopify/ödeme altyapısı komisyon oranı (%).'],
+  ];
+  for (const [a, d, ac] of varsayilanlar) {
+    await pool.query(
+      `INSERT INTO ecom_ayar (anahtar, deger, aciklama) VALUES ($1,$2,$3)
+       ON CONFLICT (anahtar) DO NOTHING`, [a, d, ac]);
+  }
+  console.log('✅ E-Ticaret tabloları hazır');
+}
+
+async function ayarlariAl(pool) {
+  const r = await pool.query('SELECT anahtar, deger FROM ecom_ayar');
+  const o = {};
+  for (const s of r.rows) o[s.anahtar] = parseFloat(s.deger) || 0;
+  return o;
+}
+
+// ---------------------------------------------------------------- yardımcı
+
+const sayi = (v) => {
+  const n = parseFloat(v);
+  return Number.isFinite(n) ? n : 0;
+};
+
+// Kayıt yazımı: sipariş upsert + kalemleri tazele.
+// E-ticaret siparişi Migros satırından farklı olarak DEĞİŞİR (Created →
+// Delivered → Returned), bu yüzden DO NOTHING değil DO UPDATE kullanıyoruz.
+async function siparisYaz(pool, s, kalemler) {
+  const r = await pool.query(`
+    INSERT INTO ecom_siparis
+      (kanal, siparis_no, paket_no, tarih, durum, iptal, iade, brut, indirim,
+       kargo_gelir, vergi, iade_tutar, odenen, komisyon, kdv_orani, sehir, para_birimi, guncellendi)
+    VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,NOW())
+    ON CONFLICT (kanal, siparis_no) DO UPDATE SET
+      paket_no=EXCLUDED.paket_no, tarih=EXCLUDED.tarih, durum=EXCLUDED.durum,
+      iptal=EXCLUDED.iptal, iade=EXCLUDED.iade, brut=EXCLUDED.brut,
+      indirim=EXCLUDED.indirim, kargo_gelir=EXCLUDED.kargo_gelir, vergi=EXCLUDED.vergi,
+      iade_tutar=EXCLUDED.iade_tutar, odenen=EXCLUDED.odenen, komisyon=EXCLUDED.komisyon,
+      kdv_orani=EXCLUDED.kdv_orani, sehir=EXCLUDED.sehir, guncellendi=NOW()
+    RETURNING id`,
+    [s.kanal, s.siparis_no, s.paket_no, s.tarih, s.durum, s.iptal, s.iade, s.brut,
+     s.indirim, s.kargo_gelir, s.vergi, s.iade_tutar, s.odenen, s.komisyon,
+     s.kdv_orani, s.sehir, s.para_birimi]);
+
+  const sid = r.rows[0].id;
+  // Kalemleri sil-yaz: siparişten ürün çıkarılmış olabilir, upsert bunu yakalamaz.
+  await pool.query('DELETE FROM ecom_kalem WHERE siparis_id=$1', [sid]);
+  for (const k of kalemler) {
+    await pool.query(`
+      INSERT INTO ecom_kalem
+        (siparis_id, kanal, tarih, sku, urun_adi, adet, brut, indirim, odenen,
+         komisyon_orani, komisyon, kdv_orani)
+      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)`,
+      [sid, s.kanal, s.tarih, k.sku, k.urun_adi, k.adet, k.brut, k.indirim,
+       k.odenen, k.komisyon_orani, k.komisyon, k.kdv_orani]);
+  }
+  return sid;
+}
+
+// ---------------------------------------------------------------- Trendyol
+
+const TY_IPTAL = new Set(['Cancelled', 'UnSupplied']);
+const TY_IADE  = new Set(['Returned']);
+
+async function trendyolCek(pool, baslangic, bitis) {
+  const KEY = process.env.TRENDYOL_API_KEY;
+  const SECRET = process.env.TRENDYOL_API_SECRET;
+  const SELLER = process.env.TRENDYOL_SELLER_ID;
+  if (!KEY || !SECRET || !SELLER) {
+    throw new Error('TRENDYOL_API_KEY / TRENDYOL_API_SECRET / TRENDYOL_SELLER_ID tanımlı değil');
+  }
+
+  const auth = Buffer.from(`${KEY}:${SECRET}`).toString('base64');
+  const basliklar = {
+    Authorization: `Basic ${auth}`,
+    'User-Agent': `${SELLER} - SelfIntegration`,
+    'Content-Type': 'application/json',
+  };
+
+  let toplam = 0;
+  // Trendyol tek istekte en fazla 2 hafta kabul ediyor → pencereye böl.
+  const PENCERE = 13 * 24 * 60 * 60 * 1000;
+  for (let bas = baslangic.getTime(); bas < bitis.getTime(); bas += PENCERE) {
+    const son = Math.min(bas + PENCERE, bitis.getTime());
+    let sayfa = 0, toplamSayfa = 1;
+
+    while (sayfa < toplamSayfa && sayfa < 200) {
+      const url = `https://apigw.trendyol.com/integration/order/sellers/${SELLER}/orders`
+        + `?startDate=${bas}&endDate=${son}&page=${sayfa}&size=200`
+        + `&orderByField=PackageLastModifiedDate&orderByDirection=DESC`;
+
+      const cevap = await fetch(url, { headers: basliklar });
+      if (!cevap.ok) {
+        throw new Error(`Trendyol ${cevap.status}: ${(await cevap.text()).slice(0, 200)}`);
+      }
+      const veri = await cevap.json();
+      toplamSayfa = veri.totalPages || 1;
+
+      for (const o of veri.content || []) {
+        const satirlar = o.lines || [];
+        let komisyonToplam = 0;
+        const kalemler = satirlar.map(l => {
+          const odenen = sayi(l.amount) - sayi(l.discount) - sayi(l.tyDiscount);
+          // `commission` ORAN (yüzde) olarak geliyor; tutara çeviriyoruz.
+          const oran = sayi(l.commission);
+          const kom = odenen * oran / 100;
+          komisyonToplam += kom;
+          return {
+            sku: l.merchantSku || l.stockCode || l.barcode || null,
+            urun_adi: l.productName || null,
+            adet: parseInt(l.quantity, 10) || 0,
+            brut: sayi(l.amount),
+            indirim: sayi(l.discount) + sayi(l.tyDiscount),
+            odenen,
+            komisyon_orani: oran || null,
+            komisyon: kom,
+            kdv_orani: sayi(l.vatRate) || KDV_VARSAYILAN,
+          };
+        });
+
+        const durum = o.status || null;
+        const iptal = TY_IPTAL.has(durum);
+        const iade = TY_IADE.has(durum);
+        const odenen = sayi(o.totalPrice);
+
+        await siparisYaz(pool, {
+          kanal: 'trendyol',
+          siparis_no: String(o.orderNumber),
+          paket_no: o.id != null ? String(o.id) : null,
+          tarih: new Date(sayi(o.orderDate)),
+          durum, iptal, iade,
+          brut: sayi(o.grossAmount),
+          indirim: sayi(o.totalDiscount) + sayi(o.totalTyDiscount),
+          kargo_gelir: 0,                      // Trendyol'da kargo müşteriden alınmıyor
+          vergi: 0,                            // satır bazında kdv_orani tutuluyor
+          iade_tutar: iade ? odenen : 0,
+          odenen,
+          komisyon: komisyonToplam,
+          kdv_orani: kalemler[0]?.kdv_orani || KDV_VARSAYILAN,
+          sehir: o.shipmentAddress?.city || null,
+          para_birimi: o.currencyCode || 'TRY',
+        }, kalemler);
+        toplam++;
+      }
+      sayfa++;
+    }
+  }
+  return toplam;
+}
+
+// ---------------------------------------------------------------- Shopify
+
+const SHOPIFY_SURUM = '2025-01';
+
+async function shopifyCek(pool, baslangic, bitis) {
+  const DOMAIN = process.env.SHOPIFY_STORE_DOMAIN;
+  const TOKEN = process.env.SHOPIFY_ADMIN_TOKEN;
+  if (!DOMAIN || !TOKEN) {
+    throw new Error('SHOPIFY_STORE_DOMAIN / SHOPIFY_ADMIN_TOKEN tanımlı değil');
+  }
+
+  const sorgu = `
+    query($q: String!, $after: String) {
+      orders(first: 100, query: $q, sortKey: CREATED_AT, after: $after) {
+        pageInfo { hasNextPage endCursor }
+        nodes {
+          id name createdAt cancelledAt displayFinancialStatus
+          currentTotalPriceSet   { shopMoney { amount currencyCode } }
+          totalDiscountsSet      { shopMoney { amount } }
+          totalShippingPriceSet  { shopMoney { amount } }
+          totalTaxSet            { shopMoney { amount } }
+          totalRefundedSet       { shopMoney { amount } }
+          shippingAddress { city province }
+          lineItems(first: 100) {
+            nodes {
+              sku title quantity currentQuantity
+              originalTotalSet   { shopMoney { amount } }
+              discountedTotalSet { shopMoney { amount } }
+            }
+          }
+        }
+      }
+    }`;
+
+  const iso = (d) => d.toISOString();
+  const q = `created_at:>='${iso(baslangic)}' created_at:<='${iso(bitis)}'`;
+
+  let after = null, toplam = 0, tur = 0;
+  while (tur < 200) {
+    const cevap = await fetch(`https://${DOMAIN}/admin/api/${SHOPIFY_SURUM}/graphql.json`, {
+      method: 'POST',
+      headers: { 'X-Shopify-Access-Token': TOKEN, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ query: sorgu, variables: { q, after } }),
+    });
+    if (!cevap.ok) {
+      throw new Error(`Shopify ${cevap.status}: ${(await cevap.text()).slice(0, 200)}`);
+    }
+    const veri = await cevap.json();
+    if (veri.errors) throw new Error('Shopify GraphQL: ' + JSON.stringify(veri.errors).slice(0, 300));
+
+    const blok = veri.data.orders;
+    for (const o of blok.nodes) {
+      const kdv = KDV_VARSAYILAN;
+      const kalemler = (o.lineItems?.nodes || []).map(l => {
+        const brut = sayi(l.originalTotalSet?.shopMoney?.amount);
+        const odenen = sayi(l.discountedTotalSet?.shopMoney?.amount);
+        return {
+          sku: l.sku || null,
+          urun_adi: l.title || null,
+          // currentQuantity iptal/iade sonrası kalan adet; yoksa quantity.
+          adet: (l.currentQuantity != null ? l.currentQuantity : l.quantity) || 0,
+          brut,
+          indirim: brut - odenen,
+          odenen,
+          komisyon_orani: null,
+          komisyon: 0,
+          kdv_orani: kdv,
+        };
+      });
+
+      const iptal = !!o.cancelledAt;
+      const iadeTutar = sayi(o.totalRefundedSet?.shopMoney?.amount);
+
+      await siparisYaz(pool, {
+        kanal: 'shopify',
+        siparis_no: o.name || o.id,
+        paket_no: o.id,
+        tarih: new Date(o.createdAt),
+        durum: iptal ? 'Cancelled' : (o.displayFinancialStatus || null),
+        iptal,
+        iade: iadeTutar > 0,
+        brut: kalemler.reduce((t, k) => t + k.brut, 0),
+        indirim: sayi(o.totalDiscountsSet?.shopMoney?.amount),
+        kargo_gelir: sayi(o.totalShippingPriceSet?.shopMoney?.amount),
+        vergi: sayi(o.totalTaxSet?.shopMoney?.amount),
+        iade_tutar: iadeTutar,
+        odenen: sayi(o.currentTotalPriceSet?.shopMoney?.amount),
+        komisyon: 0,     // Shopify komisyonu API'de yok; ecom_ayar'dan oranla hesaplanır
+        kdv_orani: kdv,
+        sehir: o.shippingAddress?.city || null,
+        para_birimi: o.currentTotalPriceSet?.shopMoney?.currencyCode || 'TRY',
+      }, kalemler);
+      toplam++;
+    }
+
+    if (!blok.pageInfo.hasNextPage) break;
+    after = blok.pageInfo.endCursor;
+    tur++;
+  }
+  return toplam;
+}
+
+async function ecomCek(pool, kanal, gunSayisi = 30) {
+  const bitis = new Date();
+  const baslangic = new Date(bitis.getTime() - gunSayisi * 24 * 60 * 60 * 1000);
+  if (kanal === 'trendyol') return { trendyol: await trendyolCek(pool, baslangic, bitis) };
+  if (kanal === 'shopify')  return { shopify:  await shopifyCek(pool, baslangic, bitis) };
+  const sonuc = {};
+  // Biri patlarsa diğeri yine yazılsın.
+  try { sonuc.trendyol = await trendyolCek(pool, baslangic, bitis); }
+  catch (e) { sonuc.trendyolHata = e.message; }
+  try { sonuc.shopify = await shopifyCek(pool, baslangic, bitis); }
+  catch (e) { sonuc.shopifyHata = e.message; }
+  return sonuc;
+}
+
+// ---------------------------------------------------------------- raporlar
+
+// KDV hariç net: tutar / (1 + kdv/100). Migros NetSalesValue zaten KDV hariç.
+const netKdvsizSQL = (alan, kdvAlan = 'kdv_orani') =>
+  `(${alan} / (1 + COALESCE(NULLIF(${kdvAlan},0), ${KDV_VARSAYILAN})/100.0))`;
+
+const KIRILIM = { gun: 'day', hafta: 'week', ay: 'month' };
+
+function ecommerceRoutes(pool) {
+  const express = require('express');
+  const router = express.Router();
+
+  const araligi = (req) => {
+    const to = req.query.to || new Date().toISOString().slice(0, 10);
+    const from = req.query.from
+      || new Date(Date.now() - 30 * 86400000).toISOString().slice(0, 10);
+    return [from, to];
+  };
+
+  // Tek kanal (veya hepsi) için zaman serisi + toplamlar + ürün kırılımı
+  router.get('/ecom/ozet', async (req, res) => {
+    try {
+      const [from, to] = araligi(req);
+      const kanal = req.query.kanal && req.query.kanal !== 'hepsi' ? req.query.kanal : null;
+      const kirilim = KIRILIM[req.query.kirilim] || 'day';
+      const ayar = await ayarlariAl(pool);
+
+      const kanalKosul = kanal ? 'AND s.kanal = $3' : '';
+      const p = kanal ? [from, to, kanal] : [from, to];
+      // Tarihler TR gününe göre gruplanmalı; tarih TIMESTAMPTZ.
+      const trTarih = `(s.tarih AT TIME ZONE 'Europe/Istanbul')`;
+      const where = `WHERE ${trTarih} >= $1::date AND ${trTarih} < ($2::date + 1) ${kanalKosul}`;
+
+      const seri = await pool.query(`
+        SELECT to_char(date_trunc('${kirilim}', ${trTarih}), 'YYYY-MM-DD') AS donem,
+               COUNT(*)::int                                        AS siparis,
+               COUNT(*) FILTER (WHERE s.iptal)::int                  AS iptal,
+               COUNT(*) FILTER (WHERE s.iade)::int                   AS iade,
+               COALESCE(SUM(s.odenen),0)                             AS odenen,
+               COALESCE(SUM(${netKdvsizSQL('s.odenen', 's.kdv_orani')}),0) AS net_kdvsiz,
+               COALESCE(SUM(s.komisyon),0)                           AS komisyon,
+               COALESCE(SUM(s.iade_tutar),0)                         AS iade_tutar,
+               COALESCE(SUM(s.kargo_gelir),0)                        AS kargo_gelir
+          FROM ecom_siparis s ${where}
+         GROUP BY 1 ORDER BY 1`, p);
+
+      const urunler = await pool.query(`
+        SELECT k.sku,
+               MAX(k.urun_adi)                                       AS urun_adi,
+               SUM(k.adet)::int                                      AS adet,
+               COALESCE(SUM(k.odenen),0)                             AS odenen,
+               COALESCE(SUM(${netKdvsizSQL('k.odenen', 'k.kdv_orani')}),0) AS net_kdvsiz,
+               COALESCE(SUM(k.komisyon),0)                           AS komisyon
+          FROM ecom_kalem k
+          JOIN ecom_siparis s ON s.id = k.siparis_id
+         ${where} AND NOT s.iptal
+         GROUP BY k.sku ORDER BY 4 DESC`, p);
+
+      const durumlar = await pool.query(`
+        SELECT s.durum, COUNT(*)::int AS adet
+          FROM ecom_siparis s ${where}
+         GROUP BY s.durum ORDER BY 2 DESC`, p);
+
+      const sehirler = await pool.query(`
+        SELECT COALESCE(s.sehir,'Bilinmiyor') AS sehir, COUNT(*)::int AS siparis,
+               COALESCE(SUM(s.odenen),0) AS odenen
+          FROM ecom_siparis s ${where} AND NOT s.iptal
+         GROUP BY 1 ORDER BY 2 DESC LIMIT 20`, p);
+
+      const t = seri.rows.reduce((a, r) => ({
+        siparis: a.siparis + r.siparis,
+        iptal: a.iptal + r.iptal,
+        iade: a.iade + r.iade,
+        odenen: a.odenen + sayi(r.odenen),
+        net_kdvsiz: a.net_kdvsiz + sayi(r.net_kdvsiz),
+        komisyon: a.komisyon + sayi(r.komisyon),
+        iade_tutar: a.iade_tutar + sayi(r.iade_tutar),
+        kargo_gelir: a.kargo_gelir + sayi(r.kargo_gelir),
+      }), { siparis: 0, iptal: 0, iade: 0, odenen: 0, net_kdvsiz: 0, komisyon: 0, iade_tutar: 0, kargo_gelir: 0 });
+
+      // Kargo ve Shopify komisyonu API'de yok; ayarlardan sipariş başına uygulanır.
+      const kargoBirim = kanal === 'shopify' ? ayar.shopify_kargo_birim : ayar.trendyol_kargo_birim;
+      const gecerliSiparis = t.siparis - t.iptal;
+      t.kargo_maliyet = (kargoBirim || 0) * gecerliSiparis;
+      if (kanal === 'shopify' && ayar.shopify_komisyon_orani) {
+        t.komisyon = t.odenen * ayar.shopify_komisyon_orani / 100;
+      }
+      t.net_eline_gecen = t.net_kdvsiz - t.komisyon - t.kargo_maliyet
+        - (t.iade_tutar / (1 + KDV_VARSAYILAN / 100));
+      t.iade_orani = t.siparis ? (100 * t.iade / t.siparis) : 0;
+      t.iptal_orani = t.siparis ? (100 * t.iptal / t.siparis) : 0;
+
+      res.json({
+        from, to, kanal: kanal || 'hepsi', kirilim: req.query.kirilim || 'gun',
+        seri: seri.rows, urunler: urunler.rows, durumlar: durumlar.rows,
+        sehirler: sehirler.rows, toplam: t, ayar,
+      });
+    } catch (e) {
+      console.error('ecom/ozet:', e.message);
+      res.status(500).json({ error: e.message });
+    }
+  });
+
+  // Kanal karşılaştırması — Migros dahil, hepsi KDV HARİÇ
+  router.get('/ecom/kanallar', async (req, res) => {
+    try {
+      const [from, to] = araligi(req);
+      const kirilim = KIRILIM[req.query.kirilim] || 'day';
+      const trTarih = `(s.tarih AT TIME ZONE 'Europe/Istanbul')`;
+
+      const ecom = await pool.query(`
+        SELECT s.kanal,
+               to_char(date_trunc('${kirilim}', ${trTarih}), 'YYYY-MM-DD') AS donem,
+               COALESCE(SUM(${netKdvsizSQL('s.odenen', 's.kdv_orani')}),0) AS net_kdvsiz,
+               COUNT(*)::int AS siparis
+          FROM ecom_siparis s
+         WHERE ${trTarih} >= $1::date AND ${trTarih} < ($2::date + 1) AND NOT s.iptal
+         GROUP BY 1,2 ORDER BY 2`, [from, to]);
+
+      // Migros: NetSalesValue zaten KDV hariç, DateTransaction metin kolon.
+      const migros = await pool.query(`
+        SELECT 'migros' AS kanal,
+               to_char(date_trunc('${kirilim}', "DateTransaction"::date), 'YYYY-MM-DD') AS donem,
+               COALESCE(SUM(NULLIF("NetSalesValue",'')::numeric),0) AS net_kdvsiz,
+               0::int AS siparis
+          FROM gunluk_satis
+         WHERE "DateTransaction" ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}'
+           AND "DateTransaction"::date BETWEEN $1::date AND $2::date
+         GROUP BY 1,2 ORDER BY 2`, [from, to]);
+
+      res.json({ from, to, kirilim: req.query.kirilim || 'gun',
+                 satirlar: [...ecom.rows, ...migros.rows] });
+    } catch (e) {
+      console.error('ecom/kanallar:', e.message);
+      res.status(500).json({ error: e.message });
+    }
+  });
+
+  // Veri durumu: her kanalda en son ne zamana kadar veri var
+  router.get('/ecom/durum', async (req, res) => {
+    try {
+      const r = await pool.query(`
+        SELECT kanal, COUNT(*)::int AS siparis,
+               MIN(tarih) AS ilk, MAX(tarih) AS son, MAX(guncellendi) AS cekildi
+          FROM ecom_siparis GROUP BY kanal`);
+      res.json({
+        kanallar: r.rows,
+        yapilandirma: {
+          trendyol: !!(process.env.TRENDYOL_API_KEY && process.env.TRENDYOL_API_SECRET && process.env.TRENDYOL_SELLER_ID),
+          shopify: !!(process.env.SHOPIFY_STORE_DOMAIN && process.env.SHOPIFY_ADMIN_TOKEN),
+        },
+      });
+    } catch (e) {
+      res.status(500).json({ error: e.message });
+    }
+  });
+
+  // Manuel çekim
+  router.post('/ecom/cek', async (req, res) => {
+    const kanal = req.body?.kanal || req.query.kanal || 'hepsi';
+    const gun = parseInt(req.body?.gun || req.query.gun, 10) || 30;
+    try {
+      const sonuc = await ecomCek(pool, kanal, gun);
+      res.json({ ok: true, gun, ...sonuc });
+    } catch (e) {
+      console.error('ecom/cek:', e.message);
+      res.status(500).json({ error: e.message });
+    }
+  });
+
+  // Ayarlar (kargo birim maliyeti, Shopify komisyon oranı)
+  router.get('/ecom/ayarlar', async (req, res) => {
+    try {
+      const r = await pool.query('SELECT * FROM ecom_ayar ORDER BY anahtar');
+      res.json(r.rows);
+    } catch (e) { res.status(500).json({ error: e.message }); }
+  });
+
+  router.put('/ecom/ayarlar', async (req, res) => {
+    try {
+      for (const [k, v] of Object.entries(req.body || {})) {
+        await pool.query('UPDATE ecom_ayar SET deger=$2 WHERE anahtar=$1', [k, String(v)]);
+      }
+      res.json({ ok: true });
+    } catch (e) { res.status(500).json({ error: e.message }); }
+  });
+
+  return router;
+}
+
+module.exports = { ecommerceRoutes, initializeEcomTables, ecomCek };

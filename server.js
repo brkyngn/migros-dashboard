@@ -5,6 +5,7 @@ const path = require('path');
 const { Pool } = require('pg');
 const { buildEmailData, buildEmailHTML, resendSend, formatDateTR } = require('./emailReport');
 const { financeRoutes, initializeFinanceTables } = require('./financeRoutes');
+const { ecommerceRoutes, initializeEcomTables } = require('./ecommerceRoutes');
 require('dotenv').config();
 
 const app = express();
@@ -49,6 +50,8 @@ const pool = new Pool({
 
 // Finans (P&L) modülü endpoint'leri — SPA fallback'ten önce kayıtlı olmalı
 app.use('/api', financeRoutes(pool));
+// E-Ticaret (Trendyol + Shopify) — aynı sebeple burada kayıtlı
+app.use('/api', ecommerceRoutes(pool));
 
 let token = '';
 let connectionCodeRaw = '';
@@ -1603,6 +1606,7 @@ async function startServer() {
   try {
     await initializeDatabase();
     await initializeFinanceTables(pool);
+    await initializeEcomTables(pool);
     await ensureMagazalarTable();   // /api/db-gunluk join'i için tablo hazır olmalı
     // Login'i arka planda yap — başlamayı bloklama
     loginMigros().then(ok => {

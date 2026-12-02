@@ -18,6 +18,8 @@ import ProfitLoss from './pages/ProfitLoss';
 import FinanceSettings from './pages/FinanceSettings';
 import Banka from './pages/Banka';
 import Cari from './pages/Cari';
+import EcomSales from './pages/EcomSales';
+import EcomChannels from './pages/EcomChannels';
 import type { Page } from './types';
 
 export default function App() {
@@ -66,6 +68,10 @@ export default function App() {
           {page === 'campaign'         && <Campaign />}
           {page === 'turnover'      && <TurnoverAnalysis />}
           {page === 'reports'       && <Reports />}
+          {/* key: kanal değişince bileşen sıfırdan kurulsun, filtreler taşınmasın */}
+          {page === 'ecom-trendyol'    && <EcomSales key="trendyol" kanal="trendyol" baslik="Trendyol" renk="#f5a623" />}
+          {page === 'ecom-shopify'     && <EcomSales key="shopify"  kanal="shopify"  baslik="KittyCady.com" renk="#1A3A5C" />}
+          {page === 'ecom-kanallar'    && <EcomChannels />}
           {page === 'expenses'         && <Expenses />}
           {page === 'banka'            && <Banka />}
           {page === 'cari'             && <Cari />}
