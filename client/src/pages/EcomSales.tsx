@@ -154,7 +154,7 @@ export default function EcomSales({ kanal, baslik, renk }: Props) {
           ⚠️ <b>{baslik}</b> API bilgileri sunucuda tanımlı değil. Railway ortam değişkenlerine
           {kanal === 'trendyol'
             ? ' TRENDYOL_API_KEY, TRENDYOL_API_SECRET, TRENDYOL_SELLER_ID'
-            : ' SHOPIFY_STORE_DOMAIN, SHOPIFY_ADMIN_TOKEN'} eklenmeli.
+            : ' SHOPIFY_STORE_DOMAIN, SHOPIFY_CLIENT_ID, SHOPIFY_CLIENT_SECRET'} eklenmeli.
         </div>
       )}
 

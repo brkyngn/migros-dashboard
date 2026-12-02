@@ -231,12 +231,58 @@ async function trendyolCek(pool, baslangic, bitis) {
 // Gerekirse SHOPIFY_API_VERSION ile koda dokunmadan güncellenebilir.
 const SHOPIFY_SURUM = process.env.SHOPIFY_API_VERSION || '2026-10';
 
+// Shopify belirteci — "client credentials grant".
+//
+// 2026'daki Dev Dashboard değişikliğinden sonra yeni uygulamalarda panelden
+// kopyalanacak sabit bir Admin API belirteci YOK. Belirteç client_id/secret
+// ile uçtan alınıyor ve 24 saat (expires_in: 86399) geçerli; yenileme
+// belirteci yok, aynı istek tekrar atılıyor.
+// Eski (admin'de üretilmiş) sabit belirteç varsa SHOPIFY_ADMIN_TOKEN ile
+// kullanılmaya devam edilebilir.
+let shopifyBelirtecOnbellek = { deger: null, bitis: 0 };
+
+async function shopifyBelirtec() {
+  const sabit = process.env.SHOPIFY_ADMIN_TOKEN;
+  if (sabit) return sabit;
+
+  const DOMAIN = process.env.SHOPIFY_STORE_DOMAIN;
+  const id = process.env.SHOPIFY_CLIENT_ID;
+  const sir = process.env.SHOPIFY_CLIENT_SECRET;
+  if (!DOMAIN || !id || !sir) {
+    throw new Error('SHOPIFY_STORE_DOMAIN ve (SHOPIFY_CLIENT_ID + SHOPIFY_CLIENT_SECRET) ya da SHOPIFY_ADMIN_TOKEN tanımlı değil');
+  }
+
+  // 60 sn pay bırak: istek ortasında süre dolmasın.
+  if (shopifyBelirtecOnbellek.deger && Date.now() < shopifyBelirtecOnbellek.bitis - 60_000) {
+    return shopifyBelirtecOnbellek.deger;
+  }
+
+  const cevap = await fetch(`https://${DOMAIN}/admin/oauth/access_token`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({
+      grant_type: 'client_credentials',
+      client_id: id,
+      client_secret: sir,
+    }).toString(),
+  });
+  if (!cevap.ok) {
+    throw new Error(`Shopify belirteç ${cevap.status}: ${(await cevap.text()).slice(0, 200)}`);
+  }
+  const veri = await cevap.json();
+  if (!veri.access_token) throw new Error('Shopify belirteç yanıtında access_token yok');
+
+  shopifyBelirtecOnbellek = {
+    deger: veri.access_token,
+    bitis: Date.now() + (Number(veri.expires_in) || 86399) * 1000,
+  };
+  return shopifyBelirtecOnbellek.deger;
+}
+
 async function shopifyCek(pool, baslangic, bitis) {
   const DOMAIN = process.env.SHOPIFY_STORE_DOMAIN;
-  const TOKEN = process.env.SHOPIFY_ADMIN_TOKEN;
-  if (!DOMAIN || !TOKEN) {
-    throw new Error('SHOPIFY_STORE_DOMAIN / SHOPIFY_ADMIN_TOKEN tanımlı değil');
-  }
+  if (!DOMAIN) throw new Error('SHOPIFY_STORE_DOMAIN tanımlı değil');
+  const TOKEN = await shopifyBelirtec();
 
   const sorgu = `
     query($q: String!, $after: String) {
@@ -492,7 +538,9 @@ function ecommerceRoutes(pool) {
         kanallar: r.rows,
         yapilandirma: {
           trendyol: !!(process.env.TRENDYOL_API_KEY && process.env.TRENDYOL_API_SECRET && process.env.TRENDYOL_SELLER_ID),
-          shopify: !!(process.env.SHOPIFY_STORE_DOMAIN && process.env.SHOPIFY_ADMIN_TOKEN),
+          shopify: !!(process.env.SHOPIFY_STORE_DOMAIN
+            && (process.env.SHOPIFY_ADMIN_TOKEN
+              || (process.env.SHOPIFY_CLIENT_ID && process.env.SHOPIFY_CLIENT_SECRET))),
         },
       });
     } catch (e) {
