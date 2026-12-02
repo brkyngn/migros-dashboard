@@ -227,7 +227,9 @@ async function trendyolCek(pool, baslangic, bitis) {
 
 // ---------------------------------------------------------------- Shopify
 
-const SHOPIFY_SURUM = '2025-01';
+// Shopify API sürümleri yalnızca 12 ay destekleniyor; eski sürüm 400/410 döner.
+// Gerekirse SHOPIFY_API_VERSION ile koda dokunmadan güncellenebilir.
+const SHOPIFY_SURUM = process.env.SHOPIFY_API_VERSION || '2026-10';
 
 async function shopifyCek(pool, baslangic, bitis) {
   const DOMAIN = process.env.SHOPIFY_STORE_DOMAIN;
