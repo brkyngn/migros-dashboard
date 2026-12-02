@@ -139,6 +139,17 @@ async function siparisYaz(pool, s, kalemler) {
 const TY_IPTAL = new Set(['Cancelled', 'UnSupplied']);
 const TY_IADE  = new Set(['Returned']);
 
+// Trendyol `orderDate` tuzağı: alan gerçek UTC epoch DEĞİL, İstanbul duvar
+// saatinin epoch gibi yazılmış hâli — yani 3 saat ileri. Kanıt: aynı siparişte
+// paketin `packageHistories[Created]` kaydı `orderDate`ten 2 saat 59 dakika
+// ÖNCE görünüyor; sipariş olmadan paket oluşamayacağına göre kayma orderDate'te.
+// 3 saat geri alınınca sipariş 22:50, paket 22:51 TR oluyor (tutarlı).
+//
+// Düzeltilmezse: akşam 21:00'den sonraki siparişler ertesi güne yazılır, çünkü
+// raporlar `AT TIME ZONE 'Europe/Istanbul'` ile grupluyor ve üstüne bir +3 daha
+// biniyor. Türkiye 2016'dan beri sabit UTC+3 olduğu için fark her zaman 3 saat.
+const TY_SAAT_KAYMASI_MS = 3 * 60 * 60 * 1000;
+
 async function trendyolCek(pool, baslangic, bitis) {
   const KEY = process.env.TRENDYOL_API_KEY;
   const SECRET = process.env.TRENDYOL_API_SECRET;
@@ -204,7 +215,7 @@ async function trendyolCek(pool, baslangic, bitis) {
           kanal: 'trendyol',
           siparis_no: String(o.orderNumber),
           paket_no: o.id != null ? String(o.id) : null,
-          tarih: new Date(sayi(o.orderDate)),
+          tarih: new Date(sayi(o.orderDate) - TY_SAAT_KAYMASI_MS),
           durum, iptal, iade,
           brut: sayi(o.grossAmount),
           indirim: sayi(o.totalDiscount) + sayi(o.totalTyDiscount),
