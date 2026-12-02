@@ -97,9 +97,19 @@ Imported by **both** `server.js` and `agent.js` (single source of truth — don'
 
 ## Deployment
 
-Deployed on **Render** (Railway's IPs are blocked by the Migros API; Render's are not). Build/start via `nixpacks.toml` → `npm install && npm run build`, then `npm start`. Node 20 (`.node-version`, `.nvmrc`). `docker-compose.yml` exists but is legacy/unused.
+Deployed on **Railway** since 2026-12-02 (project `Migros DB`, region `sfo`, same project as the Postgres service, repo `brkyngn/migros-dashboard` connected so every push to `main` redeploys). URL: `https://migros-dashboard-production.up.railway.app`. Build/start via `nixpacks.toml` → `npm install && npm run build`, then `npm start`. Node 20 (`.node-version`, `.nvmrc`). `docker-compose.yml` exists but is legacy/unused.
 
-Required env vars: `DATABASE_URL`, `MIGROS_USERNAME`, `MIGROS_PASSWORD`, `SATICI_ID`, `RESEND_API_KEY`, `EMAIL_TO`, `EMAIL_FROM`, `PORT`, `ANTHROPIC_API_KEY` (fatura AI).
+> **Previously on Render**, because Railway's IPs were blocked by the Migros API. **That is no longer true** and the move back was verified by measurement: from Railway `sfo`, DNS/TCP/TLS to `api-prod.migros.com.tr` all succeed, an unauthenticated probe returns HTTP 400 from Migros's own Kong gateway, and a real login returns `✅ Migros Login başarılı`. Migros has **no per-customer IP allowlist** (a home IP gets the same 400), so Railway's Pro-plan static outbound IPs are **not** needed.
+
+`DATABASE_URL` is a Railway reference (`${{Postgres.DATABASE_URL}}`) resolving to `postgres.railway.internal:5432` — private networking, unlike Render which connected over the public internet.
+
+Required env vars: `DATABASE_URL`, `MIGROS_USERNAME`, `MIGROS_PASSWORD`, `SATICI_ID`, `RESEND_API_KEY`, `EMAIL_TO`, `EMAIL_FROM`, `PORT`, `ANTHROPIC_API_KEY` (fatura AI), `AGENT_ENABLED`.
+
+**`AGENT_ENABLED`** (added 2026-12-02, `agent.js`): defaults to **on**; set it to the string `false` and the scheduler never starts — `agent.js` logs a pause line and exits 0, leaving `server.js` running under `concurrently`. Use it whenever two environments run in parallel: two `agent.js` processes hitting Migros collide with the API's **15-minute cooldown** (consecutive fetches lock the session) and each sends its own copy of the daily report email.
+
+**Known defect:** the scheduler's success flags (`satisBasarili`, `stokBasarili`, `emailGonderildi`) live only in process memory, so **any mid-day restart re-fetches and re-sends the daily report email**. They should be seeded from `cekme_loglari` for the current TR date.
+
+Railway CLI is not installed globally; use `npx -y @railway/cli@latest …`. `railway up` (local upload) hangs at "Indexing"; connect the repo with `railway service source connect --repo … --branch main` instead.
 
 ## Debugging / verification
 
