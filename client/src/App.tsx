@@ -20,10 +20,12 @@ import Banka from './pages/Banka';
 import Cari from './pages/Cari';
 import EcomSales from './pages/EcomSales';
 import EcomChannels from './pages/EcomChannels';
+import GeneralDashboard from './pages/GeneralDashboard';
 import type { Page } from './types';
 
 export default function App() {
-  const [page, setPage] = useState<Page>('dashboard');
+  // Açılış sayfası: tüm kanalları kapsayan genel panel.
+  const [page, setPage] = useState<Page>('genel');
   const [stockFilter, setStockFilter] = useState<string | undefined>();
   const [sidebarOpen, setSidebarOpen] = useState(false);
 
@@ -56,6 +58,7 @@ export default function App() {
           onMenuClick={() => setSidebarOpen(o => !o)}
         />
         <main className="flex-1 overflow-auto bg-sand">
+          {page === 'genel'         && <GeneralDashboard onNavigate={navigate} />}
           {page === 'dashboard'     && <Dashboard onNavigate={navigate} />}
           {page === 'daily-report'  && <DailyReport />}
           {page === 'sales'         && <SalesPerformance />}

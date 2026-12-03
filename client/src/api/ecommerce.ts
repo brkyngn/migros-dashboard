@@ -79,6 +79,29 @@ export async function fetchEcomDurum(): Promise<EcomDurum> {
   return res.json();
 }
 
+export interface GenelSatir {
+  kanal: string; donem: string; ciro: number; adet_5l: number; siparis: number;
+}
+export interface GenelKalem {
+  kanal: string; donem: string; sku: string | null; urun: string;
+  adet: number; adet_5l: number; ciro: number;
+}
+export interface GenelOzet {
+  from: string; to: string; kirilim: string;
+  satirlar: GenelSatir[];
+  kalemler: GenelKalem[];
+  veriDurumu: Record<string, string | null>;
+  stok: { sifir: number; toplam: number } | null;
+}
+
+export async function fetchGenelOzet(
+  from: string, to: string, kirilim: EcomKirilim,
+): Promise<GenelOzet> {
+  const res = await fetch(`/api/genel-ozet?${q({ from, to, kirilim })}`);
+  if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || 'Genel özet alınamadı');
+  return res.json();
+}
+
 export async function ecomCek(kanal: EcomKanal, gun: number) {
   const res = await fetch('/api/ecom/cek', {
     method: 'POST',

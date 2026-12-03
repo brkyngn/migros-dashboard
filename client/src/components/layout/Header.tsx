@@ -1,5 +1,6 @@
 const TITLES: Record<string, string> = {
-  dashboard: 'Yönetim Özeti',
+  genel: 'Genel Bakış',
+  dashboard: 'Migros Yönetim Özeti',
   'daily-report': 'Günlük Satış',
   'daily-stock': 'Günlük Stok',
   'stock-comparison': 'Stok Karşılaştırma',

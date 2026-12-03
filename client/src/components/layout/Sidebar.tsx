@@ -4,11 +4,15 @@ import type { Page } from '../../types';
 interface NavItem { id: Page; icon: string; label: string; }
 interface NavGroup { id: string; icon: string; label: string; items: NavItem[]; }
 
+// Grup dışında, en üstte duran tekil giriş: tüm kanalları kapsadığı için
+// hiçbir grubun altına ait değil.
+const TEKIL: NavItem = { id: 'genel', icon: '🏠', label: 'Genel Bakış' };
+
 const NAV_GROUPS: NavGroup[] = [
   {
     id: 'migros', icon: '🛒', label: 'Migros',
     items: [
-      { id: 'dashboard',        icon: '🏠', label: 'Yönetim Özeti' },
+      { id: 'dashboard',        icon: '📊', label: 'Migros Özeti' },
       { id: 'daily-report',     icon: '📅', label: 'Günlük Satış' },
       { id: 'daily-stock',      icon: '📦', label: 'Günlük Stok' },
       { id: 'stock-comparison', icon: '📊', label: 'Stok Karşılaştırma' },
@@ -88,6 +92,17 @@ export default function Sidebar({ current, onChange, isOpen = false }: Props) {
         <div className="text-white/40 text-xs mt-0.5">Migros B2B Dashboard</div>
       </div>
       <nav className="flex-1 px-3 py-4 space-y-1 overflow-y-auto">
+        <button
+          onClick={() => onChange(TEKIL.id)}
+          className={`w-full flex items-center gap-3 px-3 py-2.5 mb-2 rounded-lg text-sm font-semibold transition-all
+            ${current === TEKIL.id
+              ? 'bg-white/15 text-white'
+              : 'text-white/70 hover:text-white hover:bg-white/8'}`}
+        >
+          <span>{TEKIL.icon}</span>
+          <span>{TEKIL.label}</span>
+        </button>
+
         {NAV_GROUPS.map(group => (
           <div key={group.id}>
             <button
