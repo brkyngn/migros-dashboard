@@ -91,6 +91,10 @@ export default function EcomSales({ kanal, baslik, renk }: Props) {
   const yapilandirildi = durum?.yapilandirma?.[kanal] ?? true;
   const t = veri?.toplam;
 
+  // Seçilen aralığın gün sayısı (iki uç dahil) — ortalama günlük ciro için.
+  const gunSayisi = Math.max(1, Math.round(
+    (new Date(to + 'T00:00:00').getTime() - new Date(from + 'T00:00:00').getTime()) / 86400000) + 1);
+
   const grafik = (veri?.seri ?? []).map(s => ({
     donem: donemEtiketi(s.donem, kirilim),
     net: Math.round(n(s.net_kdvsiz)),
@@ -178,8 +182,8 @@ export default function EcomSales({ kanal, baslik, renk }: Props) {
             <KPICard label="Komisyon" value={formatTL(t.komisyon)}
                      sub={t.net_kdvsiz ? `ciro oranı ${formatPct(100 * t.komisyon / t.net_kdvsiz)}` : '—'}
                      color="#f5a623" />
-            <KPICard label="Net (tahmini)" value={formatTL(t.net_eline_gecen)}
-                     sub="komisyon, kargo ve iade düşülmüş" color="#1A3A5C" />
+            <KPICard label="Net (komisyon sonrası)" value={formatTL(t.net_eline_gecen)}
+                     sub="komisyon ve iade düşülmüş" color="#1A3A5C" />
           </div>
 
           <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 md:gap-4">
@@ -189,8 +193,8 @@ export default function EcomSales({ kanal, baslik, renk }: Props) {
             <KPICard label="Ortalama Sepet"
                      value={formatTL(t.siparis - t.iptal > 0 ? t.net_kdvsiz / (t.siparis - t.iptal) : 0)}
                      sub="KDV hariç" color="#0891b2" />
-            <KPICard label="Kargo Maliyeti" value={formatTL(t.kargo_maliyet)}
-                     sub={t.kargo_maliyet === 0 ? 'ayarlanmadı' : 'ayardan hesaplandı'} color="#64748b" />
+            <KPICard label="Ort. Günlük Ciro" value={formatTL(gunSayisi ? t.net_kdvsiz / gunSayisi : 0)}
+                     sub={`${formatNum(gunSayisi)} günlük dönem`} color="#64748b" />
           </div>
 
           <div className="bg-white rounded-xl border border-gray-200 p-5">
@@ -284,8 +288,8 @@ export default function EcomSales({ kanal, baslik, renk }: Props) {
 
           <div className="text-xs text-gray-400 px-1">
             Tutarlar KDV hariç gösteriliyor ({baslik} tutarları KDV dâhil gelir, {'%'}20 ile ayrıştırıldı).
-            “Net (tahmini)” = ciro − komisyon − kargo − iade.
-            {t.kargo_maliyet === 0 && ' Kargo birim maliyeti ayarlanmadığı için 0 alındı.'}
+            “Net (komisyon sonrası)” = ciro − komisyon − iade. Kargo ve diğer maliyetler
+            dahil değildir; bu sayfa ciro takibi içindir, maliyet hesabı Kâr/Zarar modülünde.
           </div>
         </>
       )}
