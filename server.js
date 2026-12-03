@@ -1497,6 +1497,48 @@ app.post('/api/fix-date-format', async (req, res) => {
 
 app.get('/api/health', (req, res) => res.json({ status: 'ok', timestamp: new Date().toISOString(), env: CONFIG.NODE_ENV }));
 
+// Veritabanı boyut teşhisi: hangi tablo ne kadar yer kaplıyor, ne hızla büyüyor.
+// Railway volume dolduğunda Postgres yazma alamaz, o yüzden izlenebilir olmalı.
+app.get('/api/debug/db-boyut', async (req, res) => {
+  try {
+    const toplam = await pool.query(
+      `SELECT pg_database_size(current_database()) AS bayt,
+              pg_size_pretty(pg_database_size(current_database())) AS okunur`);
+
+    const tablolar = await pool.query(`
+      SELECT c.relname AS tablo,
+             pg_total_relation_size(c.oid)             AS toplam_bayt,
+             pg_size_pretty(pg_total_relation_size(c.oid)) AS toplam,
+             pg_size_pretty(pg_relation_size(c.oid))       AS veri,
+             pg_size_pretty(pg_total_relation_size(c.oid) - pg_relation_size(c.oid)) AS indeks_toast,
+             c.reltuples::bigint AS tahmini_satir
+        FROM pg_class c
+        JOIN pg_namespace n ON n.oid = c.relnamespace
+       WHERE c.relkind = 'r' AND n.nspname = 'public'
+       ORDER BY pg_total_relation_size(c.oid) DESC
+       LIMIT 25`);
+
+    // Büyüme: stok tablosu gün başına kaç satır ekliyor?
+    let buyume = null;
+    try {
+      const b = await pool.query(`
+        SELECT COUNT(DISTINCT veri_tarihi)::int AS gun_sayisi,
+               MIN(veri_tarihi)::text AS ilk,
+               MAX(veri_tarihi)::text AS son,
+               COUNT(*)::bigint AS satir
+          FROM stok WHERE veri_tarihi IS NOT NULL`);
+      const r = b.rows[0];
+      const gunBasina = r.gun_sayisi > 0 ? Number(r.satir) / r.gun_sayisi : 0;
+      buyume = { ...r, gun_basina_satir: Math.round(gunBasina) };
+    } catch { /* tablo yoksa teşhisi düşürme */ }
+
+    res.json({ veritabani: toplam.rows[0], tablolar: tablolar.rows, stokBuyumesi: buyume });
+  } catch (e) {
+    console.error('db-boyut:', e.message);
+    res.status(500).json({ error: e.message });
+  }
+});
+
 // ========== EMAIL ==========
 
 // Günlük raporun HTML'ini GÖNDERMEDEN tarayıcıda gösterir.
