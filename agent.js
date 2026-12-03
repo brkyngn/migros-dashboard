@@ -392,6 +392,16 @@ function startScheduler() {
       });
     }
 
+    // EMNİYET SUPABI: e-posta e-ticareti bekliyor (ecomDenendi) ki rakamlar
+    // boş gitmesin. Ama e-ticaret kalıcı olarak takılırsa rapor hiç
+    // gitmemeli — 08:00 TR'den sonra Migros tarafı tamamsa beklemeden
+    // gönderiliyor; raporun üstünde "kanal özeti alınamadı" uyarısı çıkar.
+    if (satisBasarili && stokBasarili && !emailGonderildi && !ecomDenendi && totalMin >= 480) {
+      emailGonderildi = true;
+      console.log('⚠️  E-Ticaret 08:00 TR itibarıyla tamamlanmadı; rapor onsuz gönderiliyor.');
+      sendDailyReport();
+    }
+
     // E-Ticaret (Trendyol + kittycady.com): Migros Günlük Satış ile AYNI
     // saatte, 06:00 (360dk), 06:30... her 30 dakika. Ayrı API'ler olduğu
     // için Migros'un 15 dakika kuralıyla çakışmıyor.
