@@ -1,6 +1,7 @@
 const https = require('https');
 const { Pool } = require('pg');
 const { buildEmailData, buildEmailHTML, resendSend, formatDateTR } = require('./emailReport');
+const { ecomCek, initializeEcomTables } = require('./ecommerceRoutes');
 require('dotenv').config();
 
 // Türkiye saatine göre tarih hesapla (UTC+3)
@@ -324,6 +325,8 @@ function startScheduler() {
   let satisCalisiyor = false;
   let stokCalisiyor  = false;
   let emailGonderildi = false;
+  let ecomBasarili   = false;
+  let ecomCalisiyor  = false;
 
   console.log('\n⏰ Scheduler başladı.');
   console.log('   Günlük Satış: 06:00 TR | Stok: 06:15 TR');
@@ -342,6 +345,7 @@ function startScheduler() {
       satisBasarili  = false;
       stokBasarili   = false;
       emailGonderildi = false;
+      ecomBasarili   = false;
       console.log('🔄 Günlük bayraklar sıfırlandı');
     }
 
@@ -382,6 +386,32 @@ function startScheduler() {
         }
       });
     }
+
+    // E-Ticaret (Trendyol + kittycady.com): Migros Günlük Satış ile AYNI
+    // saatte, 06:00 (360dk), 06:30... her 30 dakika. Ayrı API'ler olduğu
+    // için Migros'un 15 dakika kuralıyla çakışmıyor.
+    // Son 7 gün çekiliyor çünkü sipariş durumu sonradan değişiyor
+    // (Shipped → Delivered → Returned) ve iadeler geriye dönük görünmeli.
+    if (!ecomBasarili && !ecomCalisiyor && totalMin >= 360 && (totalMin - 360) % 30 === 0) {
+      ecomCalisiyor = true;
+      ecomCek(pool, 'hepsi', 7).then(async (s) => {
+        ecomCalisiyor = false;
+        const hata = s.trendyolHata || s.shopifyHata;
+        if (!hata) {
+          ecomBasarili = true;
+          console.log(`✅ E-Ticaret tamamlandı — Trendyol: ${s.trendyol}, Shopify: ${s.shopify}`);
+          await logToDb('E-Ticaret', 'BAŞARILI', (s.trendyol || 0) + (s.shopify || 0),
+            `Trendyol: ${s.trendyol}, Shopify: ${s.shopify}`);
+        } else {
+          console.log('⚠️  E-Ticaret kısmi/başarısız:', hata);
+          await logToDb('E-Ticaret', 'HATA', (s.trendyol || 0) + (s.shopify || 0), String(hata).slice(0, 300));
+        }
+      }).catch(async (e) => {
+        ecomCalisiyor = false;
+        console.error('❌ E-Ticaret hatası:', e.message);
+        await logToDb('E-Ticaret', 'HATA', 0, e.message);
+      });
+    }
   }, 60000);
 }
 
@@ -392,7 +422,7 @@ async function start() {
 ============================================================
 👤 Kullanıcı: ${CONFIG.USERNAME}
 🏢 Satıcı ID: ${CONFIG.SATICI_ID}
-⏰ Günlük Satış: 06:00 TR | Stok: 06:15 TR
+⏰ Günlük Satış: 06:00 TR | E-Ticaret: 06:00 TR | Stok: 06:15 TR
 🔄 Başarısız olursa 30dk'da bir yeniden dener
 📧 Mail: ${CONFIG.EMAIL_TO || '(tanımlı değil)'}
 🌍 Environment: ${CONFIG.NODE_ENV}
@@ -413,6 +443,9 @@ async function start() {
 
   try {
     await initDatabase();
+    // server.js de kuruyor ama ajan tek başına da ayağa kalkabilmeli
+    // (CREATE TABLE IF NOT EXISTS olduğu için ikisinin çakışması sorun değil).
+    await initializeEcomTables(pool);
     startScheduler();
   } catch(e) {
     console.error('❌ Agent başlama hatası:', e);

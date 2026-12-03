@@ -70,13 +70,39 @@ export default function GeneralDashboard({ onNavigate }: Props) {
 
   useEffect(() => { yukle(); }, [yukle]);
 
-  // Dönemleri sıraya diz; en sonuncusu "güncel dönem".
   const donemler = useMemo(
     () => [...new Set((veri?.satirlar ?? []).map(s => s.donem))].sort(),
     [veri]);
 
-  const guncel = donemler[donemler.length - 1] ?? null;
-  const onceki = donemler[donemler.length - 2] ?? null;
+  // İçinde bulunduğumuz dönemin başlangıcı. Postgres date_trunc('week')
+  // pazartesiyi verdiği için hafta da pazartesiden başlatılıyor.
+  const suankiDonemBasi = useMemo(() => {
+    const t = new Date();
+    if (kirilim === 'ay') return new Date(t.getFullYear(), t.getMonth(), 1);
+    if (kirilim === 'hafta') {
+      const g = (t.getDay() + 6) % 7; // pazartesi = 0
+      return new Date(t.getFullYear(), t.getMonth(), t.getDate() - g);
+    }
+    return new Date(t.getFullYear(), t.getMonth(), t.getDate());
+  }, [kirilim]);
+
+  // Varsayılan: DEVAM EDEN dönemi seçme. Bugün Migros dünün satışını sabah
+  // çekiyor, e-ticaret gün içinde akıyor; yarım günü varsayılan yapmak
+  // "Migros bugün hiç satmamış" gibi yanıltıcı bir tablo çıkarıyordu.
+  const varsayilanIndeks = useMemo(() => {
+    if (!donemler.length) return -1;
+    const tam = donemler.filter(d => new Date(d + 'T00:00:00') < suankiDonemBasi);
+    return tam.length ? donemler.indexOf(tam[tam.length - 1]) : donemler.length - 1;
+  }, [donemler, suankiDonemBasi]);
+
+  const [secilen, setSecilen] = useState<string | null>(null);
+  const indeks = secilen && donemler.includes(secilen)
+    ? donemler.indexOf(secilen)
+    : varsayilanIndeks;
+
+  const guncel = indeks >= 0 ? donemler[indeks] : null;
+  const onceki = indeks > 0 ? donemler[indeks - 1] : null;
+  const devamEden = !!guncel && new Date(guncel + 'T00:00:00') >= suankiDonemBasi;
 
   const kanalToplam = useCallback((donem: string | null, alan: 'ciro' | 'adet_5l' | 'siparis') => {
     const o: Record<string, number> = {};
@@ -130,7 +156,7 @@ export default function GeneralDashboard({ onNavigate }: Props) {
       <div className="bg-white rounded-xl border border-gray-200 p-4 flex flex-wrap items-center gap-2">
         <span className="text-xs font-semibold text-gray-500 uppercase tracking-wide mr-1">Kırılım</span>
         {KIRILIMLAR.map(k => (
-          <button key={k.id} onClick={() => setKirilim(k.id)}
+          <button key={k.id} onClick={() => { setKirilim(k.id); setSecilen(null); }}
             className={`px-3 py-1.5 rounded-lg text-xs font-medium border transition-colors
               ${kirilim === k.id
                 ? 'bg-gray-800 text-white border-gray-800'
@@ -139,11 +165,33 @@ export default function GeneralDashboard({ onNavigate }: Props) {
         ))}
         <div className="flex-1" />
         {guncel && (
-          <div className="text-xs text-gray-500">
-            Gösterilen dönem: <b className="text-gray-800">{donemEtiketi(guncel, kirilim)}</b>
+          <div className="flex items-center gap-1">
+            <button
+              onClick={() => indeks > 0 && setSecilen(donemler[indeks - 1])}
+              disabled={indeks <= 0}
+              aria-label="Önceki dönem"
+              className="px-2 py-1.5 rounded-lg border border-gray-200 text-xs text-gray-600 hover:bg-gray-50 disabled:opacity-30"
+            >◀</button>
+            <div className="px-3 py-1.5 text-xs text-gray-700 min-w-[9rem] text-center">
+              <b>{donemEtiketi(guncel, kirilim)}</b>
+            </div>
+            <button
+              onClick={() => indeks < donemler.length - 1 && setSecilen(donemler[indeks + 1])}
+              disabled={indeks >= donemler.length - 1}
+              aria-label="Sonraki dönem"
+              className="px-2 py-1.5 rounded-lg border border-gray-200 text-xs text-gray-600 hover:bg-gray-50 disabled:opacity-30"
+            >▶</button>
           </div>
         )}
       </div>
+
+      {devamEden && (
+        <div className="bg-amber-50 border border-amber-200 rounded-xl p-3 text-amber-800 text-xs">
+          ⚠️ Bu dönem <b>henüz tamamlanmadı</b>. Migros bir önceki günün satışını her sabah
+          çektiği için bu dönemde Migros verisi eksik olabilir. Tamamlanmış son dönem için
+          ◀ düğmesini kullanın.
+        </div>
+      )}
 
       {hata && <div className="bg-red-50 border border-red-200 rounded-xl p-4 text-red-700 text-sm">⛔ {hata}</div>}
 
