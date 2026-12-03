@@ -1525,7 +1525,7 @@ app.post('/api/trigger-email', async (req, res) => {
     const date = trYesterday();
     const data = await buildEmailData(pool, date);
     const html = buildEmailHTML(data);
-    await resendSend(apiKey, emailFrom, emailTo, `Migros Günlük Rapor · ${formatDateTR(date)}`, html);
+    await resendSend(apiKey, emailFrom, emailTo, `KittyCady Günlük Rapor · ${formatDateTR(date)}`, html);
     console.log(`✅ Manuel email gönderildi → ${emailTo}`);
     await logToDb('Manuel Email', 'BAŞARILI', 0, `Günlük rapor gönderildi: ${date}`);
     res.json({ success: true, message: `Rapor gönderildi: ${emailTo}`, date });

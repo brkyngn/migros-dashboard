@@ -379,7 +379,10 @@ function buildEmailHTML(data) {
 function resendSend(apiKey, emailFrom, emailTo, subject, html) {
   return new Promise((resolve, reject) => {
     const body = JSON.stringify({
-      from: `Migros B2B Rapor <${emailFrom}>`,
+      // Görünen gönderici adı. EMAIL_FROM yalnızca adresi tutuyor
+      // (rapor@kittycady.com); rapor artık üç kanalı kapsadığı için
+      // "Migros B2B Rapor" yanıltıcıydı.
+      from: `KittyCady Rapor <${emailFrom}>`,
       to: emailTo.split(',').map(e => e.trim()).filter(Boolean),
       subject,
       html,
