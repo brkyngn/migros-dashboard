@@ -1,4 +1,7 @@
 const https = require('https');
+// Kanal özeti panelle AYNI fonksiyondan geliyor; ayrı hesap tutmak
+// e-posta ile panel rakamlarının zamanla ayrışmasına yol açardı.
+const { genelOzet } = require('./ecommerceRoutes');
 
 const SKU_AC = '41075315';
 const SKU_MB = '41075312';
@@ -115,7 +118,97 @@ async function buildEmailData(pool, date) {
     console.error('⚠️ Email stok sorgusu:', e.message);
   }
 
-  return { date, monthStart, stokTarihi, dun, ay, kum, stok, sifirMagazaCount };
+  // ── Tüm kanallar (Migros + Trendyol + kittycady.com) ─────────────
+  // E-ticaret çekimi gecikse/patlasa bile e-posta gitmeli: hata yutuluyor
+  // ve rapor "veri yok" notuyla basılıyor.
+  let kanalDun = null, kanalAy = null;
+  try {
+    kanalDun = await genelOzet(pool, date, date, 'gun');
+    kanalAy  = await genelOzet(pool, monthStart, date, 'ay');
+  } catch (e) {
+    console.error('⚠️ Email kanal özeti:', e.message);
+  }
+
+  return { date, monthStart, stokTarihi, dun, ay, kum, stok, sifirMagazaCount,
+           kanalDun, kanalAy };
+}
+
+const KANAL_BILGI = [
+  { id: 'migros',   ad: 'Migros',        renk: '#C0392B' },
+  { id: 'trendyol', ad: 'Trendyol',      renk: '#f5a623' },
+  { id: 'shopify',  ad: 'KittyCady.com', renk: '#1A3A5C' },
+];
+
+// genelOzet().satirlar → {kanal: {ciro, adet, siparis}}
+function kanalTopla(ozet) {
+  const o = {};
+  for (const k of KANAL_BILGI) o[k.id] = { ciro: 0, adet: 0, siparis: 0 };
+  for (const s of ozet?.satirlar || []) {
+    if (!o[s.kanal]) o[s.kanal] = { ciro: 0, adet: 0, siparis: 0 };
+    o[s.kanal].ciro += s.ciro || 0;
+    o[s.kanal].adet += s.adet_5l || 0;
+    o[s.kanal].siparis += s.siparis || 0;
+  }
+  return o;
+}
+
+function kanalSection(kanalDun, kanalAy) {
+  if (!kanalDun) {
+    return `<tr><td style="padding:14px 32px">
+      <div style="background:#fffbeb;border:1px solid #fde68a;border-radius:8px;padding:12px;font-size:12px;color:#92400e">
+        ⚠️ Kanal özeti alınamadı; aşağıdaki rakamlar yalnızca Migros'u kapsıyor.
+      </div></td></tr>`;
+  }
+
+  const d = kanalTopla(kanalDun);
+  const a = kanalTopla(kanalAy);
+  const toplamCiro = KANAL_BILGI.reduce((s, k) => s + d[k.id].ciro, 0);
+  const toplamAdet = KANAL_BILGI.reduce((s, k) => s + d[k.id].adet, 0);
+
+  const satirlar = KANAL_BILGI.map(k => {
+    const pay = toplamCiro ? 100 * d[k.id].ciro / toplamCiro : 0;
+    return `
+    <tr>
+      <td style="padding:11px 14px;border-bottom:1px solid #f0f0f0;font-weight:700;color:${k.renk}">${k.ad}</td>
+      <td style="padding:11px 14px;border-bottom:1px solid #f0f0f0;text-align:right">${fmtNum(d[k.id].adet)}</td>
+      <td style="padding:11px 14px;border-bottom:1px solid #f0f0f0;text-align:right;font-weight:700">${fmtTL(d[k.id].ciro)}</td>
+      <td style="padding:11px 14px;border-bottom:1px solid #f0f0f0;text-align:right;color:#6b7280">%${pay.toFixed(1)}</td>
+      <td style="padding:11px 14px;border-bottom:1px solid #f0f0f0;text-align:right">${k.id === 'migros' ? '—' : fmtNum(d[k.id].siparis)}</td>
+      <td style="padding:11px 14px;border-bottom:1px solid #f0f0f0;text-align:right">${fmtTL(a[k.id].ciro)}</td>
+    </tr>`;
+  }).join('');
+
+  const th = (t, sag = true) => `<th style="padding:9px 14px;text-align:${sag ? 'right' : 'left'};font-size:10px;font-weight:700;color:#6b7280;text-transform:uppercase;letter-spacing:.5px;white-space:nowrap">${t}</th>`;
+
+  return `
+  <tr><td style="padding:22px 32px 8px">
+    <div style="font-size:11px;font-weight:700;color:#9ca3af;text-transform:uppercase;letter-spacing:1px;margin-bottom:12px">🌐 Tüm Kanallar — Dünkü Satış</div>
+    <table width="100%" cellpadding="0" cellspacing="0"><tr>
+      <td width="48%" style="text-align:center;padding:14px 8px;background:#f0fdf4;border-radius:8px">
+        <div style="font-size:10px;color:#6b7280;font-weight:700;text-transform:uppercase;letter-spacing:.8px;margin-bottom:5px">Toplam Ciro</div>
+        <div style="font-size:26px;font-weight:800;color:#16a34a">${fmtTL(toplamCiro)}</div>
+        <div style="font-size:10px;color:#9ca3af">KDV hariç · 3 kanal</div>
+      </td>
+      <td width="4%"></td>
+      <td width="48%" style="text-align:center;padding:14px 8px;background:#fef2f2;border-radius:8px">
+        <div style="font-size:10px;color:#6b7280;font-weight:700;text-transform:uppercase;letter-spacing:.8px;margin-bottom:5px">Toplam Satış</div>
+        <div style="font-size:26px;font-weight:800;color:#c0392b">${fmtNum(toplamAdet)}</div>
+        <div style="font-size:10px;color:#9ca3af">5 L kutu eşdeğeri</div>
+      </td>
+    </tr></table>
+
+    <table width="100%" cellpadding="0" cellspacing="0" style="margin-top:14px;border:1px solid #e5e7eb;border-radius:8px;overflow:hidden">
+      <tr style="background:#f9fafb">
+        ${th('Kanal', false)}${th('Adet (5L)')}${th('Ciro')}${th('Pay')}${th('Sipariş')}${th('Bu ay')}
+      </tr>
+      ${satirlar}
+    </table>
+    <div style="font-size:10px;color:#9ca3af;margin-top:8px;line-height:1.5">
+      Tüm tutarlar KDV hariç. Trendyol ve kittycady.com KDV dâhil raporladığı için %20 ile ayrıştırıldı.
+      Adetler 5 L kutusuna çevrildi — Migros tekli, e-ticarette 4'lü koli satılıyor.
+      Migros sipariş adedi raporlamıyor.
+    </div>
+  </td></tr>`;
 }
 
 function skuSection(dun, ay, kum, stok) {
@@ -148,7 +241,8 @@ function skuSection(dun, ay, kum, stok) {
 }
 
 function buildEmailHTML(data) {
-  const { date, monthStart, stokTarihi, dun, ay, kum, stok, sifirMagazaCount } = data;
+  const { date, monthStart, stokTarihi, dun, ay, kum, stok, sifirMagazaCount,
+          kanalDun, kanalAy } = data;
 
   const dunTopQty = [SKU_AC, SKU_MB].reduce((s, k) => s + parseFloat(dun[k]?.qty || 0), 0);
   const dunTopRev = [SKU_AC, SKU_MB].reduce((s, k) => s + parseFloat(dun[k]?.rev || 0), 0);
@@ -183,14 +277,16 @@ function buildEmailHTML(data) {
 
   <!-- Header -->
   <tr><td style="background:linear-gradient(135deg,#1a3a5c 0%,#c0392b 100%);padding:26px 32px">
-    <div style="font-size:11px;font-weight:700;letter-spacing:2px;color:rgba(255,255,255,.65);text-transform:uppercase;margin-bottom:5px">Migros B2B · Günlük Rapor</div>
+    <div style="font-size:11px;font-weight:700;letter-spacing:2px;color:rgba(255,255,255,.65);text-transform:uppercase;margin-bottom:5px">KittyCady · Günlük Rapor</div>
     <div style="font-size:28px;font-weight:800;color:#fff">${formatDateTR(date)}</div>
-    <div style="font-size:12px;color:rgba(255,255,255,.55);margin-top:3px">Satış · Stok · Kümülatif Özet</div>
+    <div style="font-size:12px;color:rgba(255,255,255,.55);margin-top:3px">Migros · Trendyol · kittycady.com</div>
   </td></tr>
+
+  ${kanalSection(kanalDun, kanalAy)}
 
   <!-- Dün KPI -->
   <tr><td style="padding:22px 32px 8px">
-    <div style="font-size:11px;font-weight:700;color:#9ca3af;text-transform:uppercase;letter-spacing:1px;margin-bottom:12px">📅 Dünkü Performans</div>
+    <div style="font-size:11px;font-weight:700;color:#9ca3af;text-transform:uppercase;letter-spacing:1px;margin-bottom:12px">🛒 Migros — Dünkü Performans</div>
     <table width="100%" cellpadding="0" cellspacing="0"><tr>
       <td width="32%" style="text-align:center;padding:14px 8px;background:#fef2f2;border-radius:8px">
         <div style="font-size:10px;color:#6b7280;font-weight:700;text-transform:uppercase;letter-spacing:.8px;margin-bottom:5px">Toplam Satış</div>

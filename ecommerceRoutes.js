@@ -177,7 +177,9 @@ async function trendyolCek(pool, baslangic, bitis) {
         + `?startDate=${bas}&endDate=${son}&page=${sayfa}&size=200`
         + `&orderByField=PackageLastModifiedDate&orderByDirection=DESC`;
 
-      const cevap = await fetch(url, { headers: basliklar });
+      // Zaman aşımı şart: takılan bir istek ajanın e-posta akışını
+      // süresiz bloke ederdi (fetch'in varsayılan zaman aşımı yok).
+      const cevap = await fetch(url, { headers: basliklar, signal: AbortSignal.timeout(90_000) });
       if (!cevap.ok) {
         throw new Error(`Trendyol ${cevap.status}: ${(await cevap.text()).slice(0, 200)}`);
       }
@@ -276,6 +278,7 @@ async function shopifyBelirtec() {
       client_id: id,
       client_secret: sir,
     }).toString(),
+    signal: AbortSignal.timeout(30_000),
   });
   if (!cevap.ok) {
     throw new Error(`Shopify belirteç ${cevap.status}: ${(await cevap.text()).slice(0, 200)}`);
@@ -327,6 +330,7 @@ async function shopifyCek(pool, baslangic, bitis) {
       method: 'POST',
       headers: { 'X-Shopify-Access-Token': TOKEN, 'Content-Type': 'application/json' },
       body: JSON.stringify({ query: sorgu, variables: { q, after } }),
+      signal: AbortSignal.timeout(90_000),
     });
     if (!cevap.ok) {
       throw new Error(`Shopify ${cevap.status}: ${(await cevap.text()).slice(0, 200)}`);
@@ -407,6 +411,114 @@ const netKdvsizSQL = (alan, kdvAlan = 'kdv_orani') =>
   `(${alan} / (1 + COALESCE(NULLIF(${kdvAlan},0), ${KDV_VARSAYILAN})/100.0))`;
 
 const KIRILIM = { gun: 'day', hafta: 'week', ay: 'month' };
+
+// ADET TUZAĞI: Migros tekli 5 L satıyor, e-ticarette 4'lü koli satılıyor.
+// Ham adetleri toplamak "3 koli = 3 adet" demek olurdu; hepsini 5 L kutu
+// eşdeğerine çeviriyoruz.
+const KOLI_ICI = { 'KC-AC-5L-4': 4, 'KC-MB-5L-4': 4 };
+const SKU_AD = {
+  '41075315': 'Active Carbon', 'KC-AC-5L-4': 'Active Carbon',
+  '41075312': 'Marseille Breeze', 'KC-MB-5L-4': 'Marseille Breeze',
+};
+const koliIci = (sku) => KOLI_ICI[sku] || 1;
+const urunAdi = (sku) => SKU_AD[sku] || sku || 'Diğer';
+
+// Tüm kanalların (Migros + Trendyol + Shopify) birleşik özeti.
+// Panel de günlük e-posta da BURAYI kullanıyor — iki ayrı hesap tutmak
+// zamanla birbirinden ayrışan rakamlar üretirdi.
+async function genelOzet(pool, from, to, kirilimAdi = 'gun') {
+  const kirilim = KIRILIM[kirilimAdi] || 'day';
+  const trTarih = `(s.tarih AT TIME ZONE 'Europe/Istanbul')`;
+  const kosul = `${trTarih} >= $1::date AND ${trTarih} < ($2::date + 1)`;
+
+  const ecomSeri = await pool.query(`
+    SELECT s.kanal,
+           to_char(date_trunc('${kirilim}', ${trTarih}), 'YYYY-MM-DD') AS donem,
+           COALESCE(SUM(${netKdvsizSQL('s.odenen', 's.kdv_orani')}),0) AS ciro,
+           COUNT(*)::int AS siparis
+      FROM ecom_siparis s
+     WHERE ${kosul} AND NOT s.iptal
+     GROUP BY 1,2`, [from, to]);
+
+  const ecomKalem = await pool.query(`
+    SELECT s.kanal,
+           to_char(date_trunc('${kirilim}', ${trTarih}), 'YYYY-MM-DD') AS donem,
+           k.sku, SUM(k.adet)::int AS adet,
+           COALESCE(SUM(${netKdvsizSQL('k.odenen', 'k.kdv_orani')}),0) AS ciro
+      FROM ecom_kalem k JOIN ecom_siparis s ON s.id = k.siparis_id
+     WHERE ${kosul} AND NOT s.iptal
+     GROUP BY 1,2,3`, [from, to]);
+
+  const migros = await pool.query(`
+    SELECT to_char(date_trunc('${kirilim}', "DateTransaction"::date), 'YYYY-MM-DD') AS donem,
+           "SupplierItemNumber" AS sku,
+           COALESCE(SUM(NULLIF("QuantitySold",'')::numeric),0)  AS adet,
+           COALESCE(SUM(NULLIF("NetSalesValue",'')::numeric),0) AS ciro
+      FROM gunluk_satis
+     WHERE "DateTransaction" ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}'
+       AND "DateTransaction"::date BETWEEN $1::date AND $2::date
+     GROUP BY 1,2`, [from, to]);
+
+  const kalemler = [];
+  for (const r of ecomKalem.rows) {
+    kalemler.push({
+      kanal: r.kanal, donem: r.donem, sku: r.sku, urun: urunAdi(r.sku),
+      adet: r.adet, adet_5l: r.adet * koliIci(r.sku), ciro: sayi(r.ciro),
+    });
+  }
+  for (const r of migros.rows) {
+    const adet = sayi(r.adet);
+    kalemler.push({
+      kanal: 'migros', donem: r.donem, sku: r.sku, urun: urunAdi(r.sku),
+      adet, adet_5l: adet, ciro: sayi(r.ciro),
+    });
+  }
+
+  const harita = new Map();
+  const ekle = (kanal, donem, alan, deger) => {
+    const a = `${kanal}|${donem}`;
+    const o = harita.get(a) || { kanal, donem, ciro: 0, adet_5l: 0, siparis: 0 };
+    o[alan] += deger;
+    harita.set(a, o);
+  };
+  for (const r of ecomSeri.rows) {
+    ekle(r.kanal, r.donem, 'ciro', sayi(r.ciro));
+    ekle(r.kanal, r.donem, 'siparis', r.siparis);
+  }
+  for (const k of kalemler) {
+    ekle(k.kanal, k.donem, 'adet_5l', k.adet_5l);
+    if (k.kanal === 'migros') ekle(k.kanal, k.donem, 'ciro', k.ciro);
+  }
+
+  const ecomSon = await pool.query(
+    `SELECT kanal, to_char(MAX(tarih AT TIME ZONE 'Europe/Istanbul'),'YYYY-MM-DD') AS son
+       FROM ecom_siparis GROUP BY kanal`);
+  const migrosSon = await pool.query(
+    `SELECT MAX("DateTransaction") AS son FROM gunluk_satis
+      WHERE "DateTransaction" ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}'`);
+
+  let stok = null;
+  try {
+    const r = await pool.query(`
+      WITH son AS (SELECT MAX(veri_tarihi) AS g FROM stok)
+      SELECT COUNT(*) FILTER (WHERE COALESCE(NULLIF("STOK_MIKTARI",'')::numeric,0) = 0)::int AS sifir,
+             COUNT(*)::int AS toplam
+        FROM stok, son
+       WHERE veri_tarihi = son.g AND COALESCE("DEPO_TUR",'') <> 'A'`);
+    stok = r.rows[0];
+  } catch { /* stok tablosu şekli değişmişse paneli düşürme */ }
+
+  return {
+    from, to, kirilim: kirilimAdi,
+    satirlar: [...harita.values()].sort((a, b) => a.donem.localeCompare(b.donem)),
+    kalemler,
+    veriDurumu: {
+      migros: migrosSon.rows[0]?.son || null,
+      ...Object.fromEntries(ecomSon.rows.map(r => [r.kanal, r.son])),
+    },
+    stok,
+  };
+}
 
 function ecommerceRoutes(pool) {
   const express = require('express');
@@ -538,117 +650,11 @@ function ecommerceRoutes(pool) {
     }
   });
 
-  // ---- Genel panel: tüm kanallar tek yerde -------------------------------
-  //
-  // ADET TUZAĞI: Migros tekli 5 L satıyor, e-ticarette 4'lü koli satılıyor.
-  // Ham adetleri toplamak "3 koli = 3 adet" demek olurdu. Karşılaştırılabilir
-  // olması için her şeyi 5 L kutusuna çeviriyoruz (adet_5l).
-  const KOLI_ICI = { 'KC-AC-5L-4': 4, 'KC-MB-5L-4': 4 };
-  const SKU_AD = {
-    '41075315': 'Active Carbon', 'KC-AC-5L-4': 'Active Carbon',
-    '41075312': 'Marseille Breeze', 'KC-MB-5L-4': 'Marseille Breeze',
-  };
-  const koliIci = (sku) => KOLI_ICI[sku] || 1;
-  const urunAdi = (sku) => SKU_AD[sku] || sku || 'Diğer';
-
+  // Genel panel ucu — hesap genelOzet()'te, panel ve e-posta aynı kaynağı kullanır.
   router.get('/genel-ozet', async (req, res) => {
     try {
-      const kirilim = KIRILIM[req.query.kirilim] || 'day';
       const [from, to] = araligi(req);
-      const trTarih = `(s.tarih AT TIME ZONE 'Europe/Istanbul')`;
-      const kosul = `${trTarih} >= $1::date AND ${trTarih} < ($2::date + 1)`;
-
-      const ecomSeri = await pool.query(`
-        SELECT s.kanal,
-               to_char(date_trunc('${kirilim}', ${trTarih}), 'YYYY-MM-DD') AS donem,
-               COALESCE(SUM(${netKdvsizSQL('s.odenen', 's.kdv_orani')}),0) AS ciro,
-               COUNT(*)::int AS siparis
-          FROM ecom_siparis s
-         WHERE ${kosul} AND NOT s.iptal
-         GROUP BY 1,2`, [from, to]);
-
-      const ecomKalem = await pool.query(`
-        SELECT s.kanal,
-               to_char(date_trunc('${kirilim}', ${trTarih}), 'YYYY-MM-DD') AS donem,
-               k.sku, SUM(k.adet)::int AS adet,
-               COALESCE(SUM(${netKdvsizSQL('k.odenen', 'k.kdv_orani')}),0) AS ciro
-          FROM ecom_kalem k JOIN ecom_siparis s ON s.id = k.siparis_id
-         WHERE ${kosul} AND NOT s.iptal
-         GROUP BY 1,2,3`, [from, to]);
-
-      const migros = await pool.query(`
-        SELECT to_char(date_trunc('${kirilim}', "DateTransaction"::date), 'YYYY-MM-DD') AS donem,
-               "SupplierItemNumber" AS sku,
-               COALESCE(SUM(NULLIF("QuantitySold",'')::numeric),0)  AS adet,
-               COALESCE(SUM(NULLIF("NetSalesValue",'')::numeric),0) AS ciro
-          FROM gunluk_satis
-         WHERE "DateTransaction" ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}'
-           AND "DateTransaction"::date BETWEEN $1::date AND $2::date
-         GROUP BY 1,2`, [from, to]);
-
-      // Tek biçime indir: {kanal, donem, sku, adet, adet_5l, ciro}
-      const kalemler = [];
-      for (const r of ecomKalem.rows) {
-        kalemler.push({
-          kanal: r.kanal, donem: r.donem, sku: r.sku, urun: urunAdi(r.sku),
-          adet: r.adet, adet_5l: r.adet * koliIci(r.sku), ciro: sayi(r.ciro),
-        });
-      }
-      for (const r of migros.rows) {
-        const adet = sayi(r.adet);
-        kalemler.push({
-          kanal: 'migros', donem: r.donem, sku: r.sku, urun: urunAdi(r.sku),
-          adet, adet_5l: adet, ciro: sayi(r.ciro),
-        });
-      }
-
-      // Kanal × dönem toplamı
-      const harita = new Map();
-      const ekle = (kanal, donem, alan, deger) => {
-        const a = `${kanal}|${donem}`;
-        const o = harita.get(a) || { kanal, donem, ciro: 0, adet_5l: 0, siparis: 0 };
-        o[alan] += deger;
-        harita.set(a, o);
-      };
-      for (const r of ecomSeri.rows) {
-        ekle(r.kanal, r.donem, 'ciro', sayi(r.ciro));
-        ekle(r.kanal, r.donem, 'siparis', r.siparis);
-      }
-      for (const k of kalemler) {
-        ekle(k.kanal, k.donem, 'adet_5l', k.adet_5l);
-        if (k.kanal === 'migros') ekle(k.kanal, k.donem, 'ciro', k.ciro);
-      }
-
-      // Veri tazeliği: her kanalda en son hangi güne ait veri var
-      const ecomSon = await pool.query(
-        `SELECT kanal, to_char(MAX(tarih AT TIME ZONE 'Europe/Istanbul'),'YYYY-MM-DD') AS son
-           FROM ecom_siparis GROUP BY kanal`);
-      const migrosSon = await pool.query(
-        `SELECT MAX("DateTransaction") AS son FROM gunluk_satis
-          WHERE "DateTransaction" ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}'`);
-
-      // Migros stok sağlığı (en güncel stok günü, dağıtım merkezleri hariç)
-      let stok = null;
-      try {
-        const r = await pool.query(`
-          WITH son AS (SELECT MAX(veri_tarihi) AS g FROM stok)
-          SELECT COUNT(*) FILTER (WHERE COALESCE(NULLIF("STOK_MIKTARI",'')::numeric,0) = 0)::int AS sifir,
-                 COUNT(*)::int AS toplam
-            FROM stok, son
-           WHERE veri_tarihi = son.g AND COALESCE("DEPO_TUR",'') <> 'A'`);
-        stok = r.rows[0];
-      } catch { /* stok tablosu şekli değişmişse paneli düşürme */ }
-
-      res.json({
-        from, to, kirilim: req.query.kirilim || 'gun',
-        satirlar: [...harita.values()].sort((a, b) => a.donem.localeCompare(b.donem)),
-        kalemler,
-        veriDurumu: {
-          migros: migrosSon.rows[0]?.son || null,
-          ...Object.fromEntries(ecomSon.rows.map(r => [r.kanal, r.son])),
-        },
-        stok,
-      });
+      res.json(await genelOzet(pool, from, to, req.query.kirilim));
     } catch (e) {
       console.error('genel-ozet:', e.message);
       res.status(500).json({ error: e.message });
@@ -709,4 +715,4 @@ function ecommerceRoutes(pool) {
   return router;
 }
 
-module.exports = { ecommerceRoutes, initializeEcomTables, ecomCek };
+module.exports = { ecommerceRoutes, initializeEcomTables, ecomCek, genelOzet };

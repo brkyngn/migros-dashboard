@@ -305,7 +305,7 @@ async function sendDailyReport() {
     const data = await buildEmailData(pool, date);
     const html = buildEmailHTML(data);
     await resendSend(CONFIG.RESEND_API_KEY, CONFIG.EMAIL_FROM, CONFIG.EMAIL_TO,
-      `Migros Günlük Rapor · ${formatDateTR(date)}`, html);
+      `KittyCady Günlük Rapor · ${formatDateTR(date)}`, html);
     console.log(`✅ Günlük rapor maili gönderildi → ${CONFIG.EMAIL_TO}`);
     await logToDb('Email', 'BAŞARILI', 0, `Günlük rapor gönderildi: ${date}`);
   } catch(e) {
@@ -327,6 +327,10 @@ function startScheduler() {
   let emailGonderildi = false;
   let ecomBasarili   = false;
   let ecomCalisiyor  = false;
+  // "En az bir deneme tamamlandı" — başarılı da olabilir hatalı da.
+  // E-posta bunu bekliyor ki e-ticaret rakamları boş gitmesin, ama
+  // e-ticaret kalıcı olarak patlarsa rapor yine de gönderilsin.
+  let ecomDenendi    = false;
 
   console.log('\n⏰ Scheduler başladı.');
   console.log('   Günlük Satış: 06:00 TR | Stok: 06:15 TR');
@@ -346,6 +350,7 @@ function startScheduler() {
       stokBasarili   = false;
       emailGonderildi = false;
       ecomBasarili   = false;
+      ecomDenendi    = false;
       console.log('🔄 Günlük bayraklar sıfırlandı');
     }
 
@@ -360,8 +365,8 @@ function startScheduler() {
         } else {
           console.log('⚠️  Günlük Satış başarısız, 30 dakika sonra tekrar denenecek');
         }
-        // Her ikisi de başarılıysa mail at
-        if (satisBasarili && stokBasarili && !emailGonderildi) {
+        // Her ikisi de başarılı VE e-ticaret denenmişse mail at
+        if (satisBasarili && stokBasarili && ecomDenendi && !emailGonderildi) {
           emailGonderildi = true;
           sendDailyReport();
         }
@@ -379,8 +384,8 @@ function startScheduler() {
         } else {
           console.log('⚠️  Stok başarısız, 30 dakika sonra tekrar denenecek');
         }
-        // Her ikisi de başarılıysa mail at
-        if (satisBasarili && stokBasarili && !emailGonderildi) {
+        // Her ikisi de başarılı VE e-ticaret denenmişse mail at
+        if (satisBasarili && stokBasarili && ecomDenendi && !emailGonderildi) {
           emailGonderildi = true;
           sendDailyReport();
         }
@@ -396,18 +401,26 @@ function startScheduler() {
       ecomCalisiyor = true;
       ecomCek(pool, 'hepsi', 7).then(async (s) => {
         ecomCalisiyor = false;
+        ecomDenendi = true;
         const hata = s.trendyolHata || s.shopifyHata;
         if (!hata) {
           ecomBasarili = true;
           console.log(`✅ E-Ticaret tamamlandı — Trendyol: ${s.trendyol}, Shopify: ${s.shopify}`);
           await logToDb('E-Ticaret', 'BAŞARILI', (s.trendyol || 0) + (s.shopify || 0),
             `Trendyol: ${s.trendyol}, Shopify: ${s.shopify}`);
+          // Migros tarafı bitmiş ama e-ticaret geç kalmışsa mail burada atılır;
+          // yoksa rapor e-ticaret rakamları boş giderdi.
+          if (satisBasarili && stokBasarili && !emailGonderildi) {
+            emailGonderildi = true;
+            sendDailyReport();
+          }
         } else {
           console.log('⚠️  E-Ticaret kısmi/başarısız:', hata);
           await logToDb('E-Ticaret', 'HATA', (s.trendyol || 0) + (s.shopify || 0), String(hata).slice(0, 300));
         }
       }).catch(async (e) => {
         ecomCalisiyor = false;
+        ecomDenendi = true;
         console.error('❌ E-Ticaret hatası:', e.message);
         await logToDb('E-Ticaret', 'HATA', 0, e.message);
       });

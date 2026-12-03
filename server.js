@@ -1499,6 +1499,19 @@ app.get('/api/health', (req, res) => res.json({ status: 'ok', timestamp: new Dat
 
 // ========== EMAIL ==========
 
+// Günlük raporun HTML'ini GÖNDERMEDEN tarayıcıda gösterir.
+// İçerik değişikliklerini denemek için alıcılara test maili atmaya gerek kalmasın.
+app.get('/api/email-onizleme', async (req, res) => {
+  try {
+    const tarih = req.query.tarih || undefined;
+    const data = await buildEmailData(pool, tarih);
+    res.type('html').send(buildEmailHTML(data));
+  } catch (e) {
+    console.error('email-onizleme:', e.message);
+    res.status(500).type('text/plain').send('Önizleme hatası: ' + e.message);
+  }
+});
+
 app.post('/api/trigger-email', async (req, res) => {
   const apiKey   = process.env.RESEND_API_KEY;
   const emailTo  = process.env.EMAIL_TO;
