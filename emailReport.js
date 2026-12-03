@@ -172,7 +172,7 @@ function kanalSection(kanalDun, kanalAy) {
       <td style="padding:11px 14px;border-bottom:1px solid #f0f0f0;font-weight:700;color:${k.renk}">${k.ad}</td>
       <td style="padding:11px 14px;border-bottom:1px solid #f0f0f0;text-align:right">${fmtNum(d[k.id].adet)}</td>
       <td style="padding:11px 14px;border-bottom:1px solid #f0f0f0;text-align:right;font-weight:700">${fmtTL(d[k.id].ciro)}</td>
-      <td style="padding:11px 14px;border-bottom:1px solid #f0f0f0;text-align:right;color:#6b7280">%${pay.toFixed(1)}</td>
+      <td style="padding:11px 14px;border-bottom:1px solid #f0f0f0;text-align:right;color:#6b7280">%${pay.toFixed(1).replace('.', ',')}</td>
       <td style="padding:11px 14px;border-bottom:1px solid #f0f0f0;text-align:right">${k.id === 'migros' ? '—' : fmtNum(d[k.id].siparis)}</td>
       <td style="padding:11px 14px;border-bottom:1px solid #f0f0f0;text-align:right">${fmtTL(a[k.id].ciro)}</td>
     </tr>`;
@@ -367,7 +367,7 @@ function buildEmailHTML(data) {
   <!-- Footer -->
   <tr><td style="padding:16px 32px 24px;border-top:1px solid #f0f0f0">
     <div style="font-size:11px;color:#9ca3af;text-align:center">
-      Bu rapor Migros B2B agent tarafından otomatik oluşturulmuştur · ${new Date().toLocaleString('tr-TR')}
+      Bu rapor KittyCady veri agentı tarafından otomatik oluşturulmuştur · ${new Date().toLocaleString('tr-TR')}
     </div>
   </td></tr>
 
