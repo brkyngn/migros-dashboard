@@ -66,6 +66,10 @@ async function initializeEcomTables(pool) {
   for (const kolon of ['kargo_firma', 'kargo_takip', 'kargo_link', 'musteri_ad']) {
     await pool.query(`ALTER TABLE ecom_siparis ADD COLUMN IF NOT EXISTS ${kolon} TEXT`);
   }
+  // Gerçek iade tarihi: pazaryerinin iadeyi işaretlediği an. Kaydın bizde
+  // açıldığı tarihle karıştırılmamalı — biz günde bir tarıyoruz, araya
+  // günler girebiliyor.
+  await pool.query(`ALTER TABLE ecom_siparis ADD COLUMN IF NOT EXISTS iade_tarihi TIMESTAMPTZ`);
   await pool.query(`CREATE INDEX IF NOT EXISTS ix_ecom_siparis_takip ON ecom_siparis (kargo_takip)`);
 
   // Raporlar hep tarih + kanal üzerinden filtreliyor.
@@ -132,6 +136,8 @@ async function initializeEcomTables(pool) {
   `);
 
   await pool.query(`ALTER TABLE iade_kayit ADD COLUMN IF NOT EXISTS musteri_ad TEXT`);
+  await pool.query(`ALTER TABLE iade_kayit ADD COLUMN IF NOT EXISTS siparis_tarihi TIMESTAMPTZ`);
+  await pool.query(`ALTER TABLE iade_kayit ADD COLUMN IF NOT EXISTS iade_tarihi TIMESTAMPTZ`);
 
   // Geri doldurma: musteri_ad alanı sonradan eklendi, önce açılmış iade
   // kayıtlarında boş kaldı. Siparişten tamamlıyoruz (idempotent).
@@ -140,6 +146,14 @@ async function initializeEcomTables(pool) {
       FROM ecom_siparis s
      WHERE i.musteri_ad IS NULL AND s.musteri_ad IS NOT NULL
        AND s.kanal = i.kanal AND s.siparis_no = i.siparis_no`);
+
+  await pool.query(`
+    UPDATE iade_kayit i
+       SET siparis_tarihi = COALESCE(i.siparis_tarihi, s.tarih),
+           iade_tarihi    = COALESCE(i.iade_tarihi, s.iade_tarihi)
+      FROM ecom_siparis s
+     WHERE s.kanal = i.kanal AND s.siparis_no = i.siparis_no
+       AND (i.siparis_tarihi IS NULL OR (i.iade_tarihi IS NULL AND s.iade_tarihi IS NOT NULL))`);
 
   await pool.query(`CREATE INDEX IF NOT EXISTS ix_iade_durum  ON iade_kayit (durum, olusturuldu DESC)`);
   await pool.query(`CREATE INDEX IF NOT EXISTS ix_iade_takip  ON iade_kayit (kargo_takip)`);
@@ -170,8 +184,8 @@ async function siparisYaz(pool, s, kalemler) {
     INSERT INTO ecom_siparis
       (kanal, siparis_no, paket_no, tarih, durum, iptal, iade, brut, indirim,
        kargo_gelir, vergi, iade_tutar, odenen, komisyon, kdv_orani, sehir, para_birimi,
-       kargo_firma, kargo_takip, kargo_link, musteri_ad, guncellendi)
-    VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,NOW())
+       kargo_firma, kargo_takip, kargo_link, musteri_ad, iade_tarihi, guncellendi)
+    VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,NOW())
     ON CONFLICT (kanal, siparis_no) DO UPDATE SET
       paket_no=EXCLUDED.paket_no, tarih=EXCLUDED.tarih, durum=EXCLUDED.durum,
       iptal=EXCLUDED.iptal, iade=EXCLUDED.iade, brut=EXCLUDED.brut,
@@ -184,13 +198,14 @@ async function siparisYaz(pool, s, kalemler) {
       kargo_takip=COALESCE(EXCLUDED.kargo_takip, ecom_siparis.kargo_takip),
       kargo_link =COALESCE(EXCLUDED.kargo_link,  ecom_siparis.kargo_link),
       musteri_ad =COALESCE(EXCLUDED.musteri_ad,  ecom_siparis.musteri_ad),
+      iade_tarihi=COALESCE(EXCLUDED.iade_tarihi, ecom_siparis.iade_tarihi),
       guncellendi=NOW()
     RETURNING id`,
     [s.kanal, s.siparis_no, s.paket_no, s.tarih, s.durum, s.iptal, s.iade, s.brut,
      s.indirim, s.kargo_gelir, s.vergi, s.iade_tutar, s.odenen, s.komisyon,
      s.kdv_orani, s.sehir, s.para_birimi,
      s.kargo_firma || null, s.kargo_takip || null, s.kargo_link || null,
-     s.musteri_ad || null]);
+     s.musteri_ad || null, s.iade_tarihi || null]);
 
   const sid = r.rows[0].id;
   // Kalemleri sil-yaz: siparişten ürün çıkarılmış olabilir, upsert bunu yakalamaz.
@@ -281,6 +296,14 @@ async function trendyolCek(pool, baslangic, bitis) {
           };
         });
 
+        // İade tarihi packageHistories'ten: 'Returned' yoksa 'UnDelivered'.
+        // Bu alanlar orderDate gibi KAYMIYOR (bkz. TY_SAAT_KAYMASI_MS), olduğu
+        // gibi kullanılıyor.
+        const gecmis = o.packageHistories || [];
+        const iadeAni = ['Returned', 'UnDelivered']
+          .map(d => gecmis.filter(h => h.status === d).map(h => sayi(h.createdDate)))
+          .flat().filter(Boolean).sort((a, b) => b - a)[0];
+
         const durum = o.status || null;
         const iptal = TY_IPTAL.has(durum);
         const iade = TY_IADE.has(durum);
@@ -309,6 +332,7 @@ async function trendyolCek(pool, baslangic, bitis) {
           kargo_link: o.cargoTrackingLink || null,
           musteri_ad: [o.customerFirstName, o.customerLastName]
             .filter(Boolean).join(' ').trim() || null,
+          iade_tarihi: iadeAni ? new Date(iadeAni) : null,
         }, kalemler);
         toplam++;
       }
@@ -390,6 +414,7 @@ async function shopifyCek(pool, baslangic, bitis) {
           totalTaxSet            { shopMoney { amount } }
           totalRefundedSet       { shopMoney { amount } }
           shippingAddress { name city province }
+          refunds(first: 5) { createdAt }
           fulfillments(first: 5) {
             status
             trackingInfo { company number url }
@@ -474,6 +499,8 @@ async function shopifyCek(pool, baslangic, bitis) {
         kargo_takip: takip?.number || null,
         kargo_link: takip?.url || null,
         musteri_ad: o.shippingAddress?.name || null,
+        // İlk para iadesi anı = fiziksel dönüşün tetikleyicisi.
+        iade_tarihi: o.refunds?.[0]?.createdAt ? new Date(o.refunds[0].createdAt) : null,
       }, kalemler);
       toplam++;
     }
@@ -934,14 +961,17 @@ function iadeRoutes(pool) {
     const o = s.rows[0];
 
     const r = await pool.query(`
-      INSERT INTO iade_kayit (siparis_id, kanal, siparis_no, kargo_firma, kargo_takip, musteri_ad, sebep, olusturan)
-      VALUES ($1,$2,$3,$4,$5,$6,$7,$8)
+      INSERT INTO iade_kayit (siparis_id, kanal, siparis_no, kargo_firma, kargo_takip,
+                              musteri_ad, siparis_tarihi, iade_tarihi, sebep, olusturan)
+      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)
       ON CONFLICT (kanal, siparis_no) DO UPDATE SET
-        kargo_takip = COALESCE(EXCLUDED.kargo_takip, iade_kayit.kargo_takip),
-        musteri_ad  = COALESCE(EXCLUDED.musteri_ad,  iade_kayit.musteri_ad)
+        kargo_takip    = COALESCE(EXCLUDED.kargo_takip, iade_kayit.kargo_takip),
+        musteri_ad     = COALESCE(EXCLUDED.musteri_ad,  iade_kayit.musteri_ad),
+        siparis_tarihi = COALESCE(EXCLUDED.siparis_tarihi, iade_kayit.siparis_tarihi),
+        iade_tarihi    = COALESCE(EXCLUDED.iade_tarihi, iade_kayit.iade_tarihi)
       RETURNING id, (xmax = 0) AS yeni`,
       [o.id, o.kanal, o.siparis_no, o.kargo_firma, o.kargo_takip, o.musteri_ad,
-       sebep || 'diger', olusturan || 'sistem']);
+       o.tarih, o.iade_tarihi, sebep || 'diger', olusturan || 'sistem']);
 
     const iadeId = r.rows[0].id;
 

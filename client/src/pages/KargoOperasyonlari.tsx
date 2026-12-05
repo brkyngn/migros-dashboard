@@ -188,7 +188,15 @@ function IadeKarti({ k, guncelle, havuzYenile }: {
 
         <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-gray-600">
           <span>{SEBEP_AD[k.sebep] || k.sebep}</span>
-          <span className="text-gray-400">açıldı {tarihTR(k.olusturuldu_t)}</span>
+          <span className="text-gray-500">
+            Sipariş <b className="text-gray-700">{tarihTR(k.siparis_tarihi)}</b>
+          </span>
+          <span className="text-gray-500">
+            İade <b className="text-gray-700">{tarihTR(k.iade_tarihi)}</b>
+            {/* Pazaryeri tarihi yoksa kaydın bizde açıldığı güne düşüyoruz;
+                hangisi olduğu belli olsun diye işaretliyoruz. */}
+            {!k.iade_tarihi && <span className="text-gray-400"> ({tarihTR(k.olusturuldu_t)} tarandı)</span>}
+          </span>
           {k.durum === 'islendi' && (
             <span className="text-green-700 font-medium">
               {saglamToplam} sağlam · {hasarliToplam} hasarlı

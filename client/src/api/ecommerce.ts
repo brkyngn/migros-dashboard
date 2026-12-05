@@ -117,6 +117,8 @@ export interface IadeKayit {
   kanal: string; siparis_no: string;
   kargo_firma: string | null; kargo_takip: string | null;
   musteri_ad: string | null;
+  siparis_tarihi: string | null;   // müşterinin sipariş verdiği an
+  iade_tarihi: string | null;      // pazaryerinin iadeyi işaretlediği an
   sebep: string; durum: IadeDurum;
   olusturan: string | null; isleyen: string | null;
   geldi_at: string | null; islendi_at: string | null;
