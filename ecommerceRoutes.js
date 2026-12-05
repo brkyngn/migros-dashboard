@@ -57,6 +57,15 @@ async function initializeEcomTables(pool) {
     );
   `);
 
+  // Kargo takip alanları sonradan eklendi; mevcut kurulumlarda tablo zaten
+  // var olduğu için CREATE TABLE bunları getirmez.
+  // İade operasyonunda paket fiziken gelince kaydı takip numarasından
+  // bulacağız, o yüzden bu alanlar şart.
+  for (const kolon of ['kargo_firma', 'kargo_takip', 'kargo_link']) {
+    await pool.query(`ALTER TABLE ecom_siparis ADD COLUMN IF NOT EXISTS ${kolon} TEXT`);
+  }
+  await pool.query(`CREATE INDEX IF NOT EXISTS ix_ecom_siparis_takip ON ecom_siparis (kargo_takip)`);
+
   // Raporlar hep tarih + kanal üzerinden filtreliyor.
   await pool.query(`CREATE INDEX IF NOT EXISTS ix_ecom_siparis_tarih ON ecom_siparis (kanal, tarih)`);
   await pool.query(`CREATE INDEX IF NOT EXISTS ix_ecom_kalem_tarih   ON ecom_kalem   (kanal, tarih)`);
@@ -106,18 +115,26 @@ async function siparisYaz(pool, s, kalemler) {
   const r = await pool.query(`
     INSERT INTO ecom_siparis
       (kanal, siparis_no, paket_no, tarih, durum, iptal, iade, brut, indirim,
-       kargo_gelir, vergi, iade_tutar, odenen, komisyon, kdv_orani, sehir, para_birimi, guncellendi)
-    VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,NOW())
+       kargo_gelir, vergi, iade_tutar, odenen, komisyon, kdv_orani, sehir, para_birimi,
+       kargo_firma, kargo_takip, kargo_link, guncellendi)
+    VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,NOW())
     ON CONFLICT (kanal, siparis_no) DO UPDATE SET
       paket_no=EXCLUDED.paket_no, tarih=EXCLUDED.tarih, durum=EXCLUDED.durum,
       iptal=EXCLUDED.iptal, iade=EXCLUDED.iade, brut=EXCLUDED.brut,
       indirim=EXCLUDED.indirim, kargo_gelir=EXCLUDED.kargo_gelir, vergi=EXCLUDED.vergi,
       iade_tutar=EXCLUDED.iade_tutar, odenen=EXCLUDED.odenen, komisyon=EXCLUDED.komisyon,
-      kdv_orani=EXCLUDED.kdv_orani, sehir=EXCLUDED.sehir, guncellendi=NOW()
+      kdv_orani=EXCLUDED.kdv_orani, sehir=EXCLUDED.sehir,
+      -- Takip bilgisi sonradan oluşuyor (sipariş önce Created, sonra kargolanıyor).
+      -- Yeni değer boşsa eskiyi KORU, yoksa bir kez yazılan numarayı silerdik.
+      kargo_firma=COALESCE(EXCLUDED.kargo_firma, ecom_siparis.kargo_firma),
+      kargo_takip=COALESCE(EXCLUDED.kargo_takip, ecom_siparis.kargo_takip),
+      kargo_link =COALESCE(EXCLUDED.kargo_link,  ecom_siparis.kargo_link),
+      guncellendi=NOW()
     RETURNING id`,
     [s.kanal, s.siparis_no, s.paket_no, s.tarih, s.durum, s.iptal, s.iade, s.brut,
      s.indirim, s.kargo_gelir, s.vergi, s.iade_tutar, s.odenen, s.komisyon,
-     s.kdv_orani, s.sehir, s.para_birimi]);
+     s.kdv_orani, s.sehir, s.para_birimi,
+     s.kargo_firma || null, s.kargo_takip || null, s.kargo_link || null]);
 
   const sid = r.rows[0].id;
   // Kalemleri sil-yaz: siparişten ürün çıkarılmış olabilir, upsert bunu yakalamaz.
@@ -229,6 +246,11 @@ async function trendyolCek(pool, baslangic, bitis) {
           kdv_orani: kalemler[0]?.kdv_orani || KDV_VARSAYILAN,
           sehir: o.shipmentAddress?.city || null,
           para_birimi: o.currencyCode || 'TRY',
+          kargo_firma: o.cargoProviderName || null,
+          // JSON'da sayı olarak geliyor; metin olarak saklıyoruz ki baştaki
+          // sıfırlar ve harf içeren numaralar bozulmasın.
+          kargo_takip: o.cargoTrackingNumber != null ? String(o.cargoTrackingNumber) : null,
+          kargo_link: o.cargoTrackingLink || null,
         }, kalemler);
         toplam++;
       }
@@ -310,6 +332,10 @@ async function shopifyCek(pool, baslangic, bitis) {
           totalTaxSet            { shopMoney { amount } }
           totalRefundedSet       { shopMoney { amount } }
           shippingAddress { city province }
+          fulfillments(first: 5) {
+            status
+            trackingInfo { company number url }
+          }
           lineItems(first: 100) {
             nodes {
               sku title quantity currentQuantity
@@ -341,6 +367,11 @@ async function shopifyCek(pool, baslangic, bitis) {
     const blok = veri.data.orders;
     for (const o of blok.nodes) {
       const kdv = KDV_VARSAYILAN;
+      // fulfillments bir dizi, her birinin trackingInfo'su da dizi.
+      // İlk dolu takip kaydını alıyoruz (Nestro tek gönderi yapıyor).
+      const takip = (o.fulfillments || [])
+        .flatMap(f => f.trackingInfo || [])
+        .find(t => t && t.number);
       const kalemler = (o.lineItems?.nodes || []).map(l => {
         const brut = sayi(l.originalTotalSet?.shopMoney?.amount);
         const odenen = sayi(l.discountedTotalSet?.shopMoney?.amount);
@@ -379,6 +410,11 @@ async function shopifyCek(pool, baslangic, bitis) {
         kdv_orani: kdv,
         sehir: o.shippingAddress?.city || null,
         para_birimi: o.currentTotalPriceSet?.shopMoney?.currencyCode || 'TRY',
+        // Bir siparişin birden çok gönderisi olabilir; iade takibinde ilk
+        // takip numarası yeterli (hepsini tutmak ayrı tablo gerektirir).
+        kargo_firma: takip?.company || null,
+        kargo_takip: takip?.number || null,
+        kargo_link: takip?.url || null,
       }, kalemler);
       toplam++;
     }
