@@ -748,6 +748,81 @@ function ecommerceRoutes(pool) {
     } catch (e) { res.status(500).json({ error: e.message }); }
   });
 
+  // ---- İade / kargo operasyonları ---------------------------------------
+  //
+  // Nestro elinde fiziksel paketle arama yapacak. Numara biçimleri tek tip
+  // DEĞİL: Trendyol salt rakam (7330039804516278), Nestro harf önekli
+  // (NES6850412266978) kullanıyor. Üstelik etiketten okurken önek atlanabilir
+  // ya da araya boşluk/tire girebilir. Bu yüzden hem saklanan değeri hem
+  // aranan değeri normalleştirip (harf-rakam dışını at, büyük harf) tam
+  // eşleşme + sondan eşleşme deniyoruz; yoksa paket elde dururken
+  // "bulunamadı" denir ve operasyon tıkanır.
+  const NORM = (alan) => `upper(regexp_replace(coalesce(${alan},''), '[^A-Za-z0-9]', '', 'g'))`;
+
+  router.get('/iade/ara', async (req, res) => {
+    const ham = String(req.query.q || '');
+    const q = ham.replace(/[^A-Za-z0-9]/g, '').toUpperCase();
+    // Çok kısa aramada yüzlerce kayıt dönerdi; 4 hane alt sınır.
+    if (q.length < 4) {
+      return res.status(400).json({ error: 'En az 4 karakter girin', aranan: ham });
+    }
+
+    try {
+      const r = await pool.query(`
+        SELECT s.id, s.kanal, s.siparis_no, s.tarih::text AS tarih, s.durum,
+               s.iptal, s.iade, s.sehir, s.kargo_firma, s.kargo_takip, s.kargo_link,
+               CASE
+                 WHEN ${NORM('s.kargo_takip')} = $1 THEN 1
+                 WHEN ${NORM('s.siparis_no')}  = $1 THEN 2
+                 WHEN ${NORM('s.kargo_takip')} LIKE '%'||$1 THEN 3
+                 WHEN $1 LIKE '%'||${NORM('s.kargo_takip')} THEN 4
+                 ELSE 5
+               END AS oncelik
+          FROM ecom_siparis s
+         WHERE ${NORM('s.kargo_takip')} = $1
+            OR ${NORM('s.siparis_no')}  = $1
+            OR (length(${NORM('s.kargo_takip')}) >= 6 AND ${NORM('s.kargo_takip')} LIKE '%'||$1)
+            OR (length($1) >= 6 AND length(${NORM('s.kargo_takip')}) >= 6
+                AND $1 LIKE '%'||${NORM('s.kargo_takip')})
+         ORDER BY oncelik, s.tarih DESC
+         LIMIT 20`, [q]);
+
+      if (!r.rows.length) return res.json({ aranan: ham, normalize: q, sonuc: [] });
+
+      // Kalemler: Nestro kolide ne olması gerektiğini görmeli.
+      const idler = r.rows.map(x => x.id);
+      const k = await pool.query(
+        `SELECT siparis_id, sku, urun_adi, adet FROM ecom_kalem WHERE siparis_id = ANY($1)`,
+        [idler]);
+
+      const kalemHarita = new Map();
+      for (const x of k.rows) {
+        const liste = kalemHarita.get(x.siparis_id) || [];
+        liste.push({ sku: x.sku, urun: urunAdi(x.sku), adet: x.adet, koli: x.adet, kutu: x.adet * koliIci(x.sku) });
+        kalemHarita.set(x.siparis_id, liste);
+      }
+
+      const sonuc = r.rows.map(o => {
+        const kalemler = kalemHarita.get(o.id) || [];
+        return {
+          ...o,
+          kalemler,
+          koli_adedi: kalemler.reduce((t, x) => t + x.koli, 0),
+          kutu_adedi: kalemler.reduce((t, x) => t + x.kutu, 0),
+          // Pazaryeri zaten iade/teslim edilemedi diyorsa işaretle.
+          iade_adayi: !!(o.iade || o.iptal
+            || ['Returned', 'UnDelivered', 'Cancelled', 'UnSupplied', 'REFUNDED', 'PARTIALLY_REFUNDED']
+              .includes(String(o.durum))),
+        };
+      });
+
+      res.json({ aranan: ham, normalize: q, sonuc });
+    } catch (e) {
+      console.error('iade/ara:', e.message);
+      res.status(500).json({ error: e.message });
+    }
+  });
+
   return router;
 }
 
