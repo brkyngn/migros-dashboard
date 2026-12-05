@@ -91,6 +91,48 @@ async function initializeEcomTables(pool) {
       `INSERT INTO ecom_ayar (anahtar, deger, aciklama) VALUES ($1,$2,$3)
        ON CONFLICT (anahtar) DO NOTHING`, [a, d, ac]);
   }
+  // ---- İade / kargo operasyonları ---------------------------------------
+  //
+  // Bir koli = 4 kutu (KC-*-5L-4). Geri dönen kolide kutuların bir kısmı
+  // hasarlı olabilir; sağlam çıkanlar 4'e tamamlandıkça yeniden kolilenir.
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS iade_kayit (
+      id          SERIAL PRIMARY KEY,
+      siparis_id  INT REFERENCES ecom_siparis(id) ON DELETE SET NULL,
+      kanal       TEXT,
+      siparis_no  TEXT,
+      kargo_firma TEXT,
+      kargo_takip TEXT,
+      sebep       TEXT,                       -- musteri_iadesi | teslim_edilemedi | diger
+      durum       TEXT NOT NULL DEFAULT 'bekliyor',  -- bekliyor | geldi | islendi
+      olusturan   TEXT DEFAULT 'sistem',
+      isleyen     TEXT,
+      geldi_at    TIMESTAMPTZ,
+      islendi_at  TIMESTAMPTZ,
+      aciklama    TEXT,
+      olusturuldu TIMESTAMPTZ DEFAULT NOW(),
+      UNIQUE (kanal, siparis_no)
+    );
+  `);
+
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS iade_kalem (
+      id           SERIAL PRIMARY KEY,
+      iade_id      INT REFERENCES iade_kayit(id) ON DELETE CASCADE,
+      sku          TEXT,
+      urun         TEXT,
+      koli_adedi   INT DEFAULT 0,
+      kutu_toplam  INT DEFAULT 0,
+      kutu_saglam  INT DEFAULT 0,
+      kutu_hasarli INT DEFAULT 0,
+      UNIQUE (iade_id, sku)
+    );
+  `);
+
+  await pool.query(`CREATE INDEX IF NOT EXISTS ix_iade_durum  ON iade_kayit (durum, olusturuldu DESC)`);
+  await pool.query(`CREATE INDEX IF NOT EXISTS ix_iade_takip  ON iade_kayit (kargo_takip)`);
+  await pool.query(`CREATE INDEX IF NOT EXISTS ix_iade_kalem  ON iade_kalem (iade_id)`);
+
   console.log('✅ E-Ticaret tabloları hazır');
 }
 
@@ -819,6 +861,182 @@ function ecommerceRoutes(pool) {
       res.json({ aranan: ham, normalize: q, sonuc });
     } catch (e) {
       console.error('iade/ara:', e.message);
+      res.status(500).json({ error: e.message });
+    }
+  });
+
+  // Siparişten iade kaydı aç (otomatik tarama da, Nestro'nun elle açması da buradan)
+  async function iadeOlustur(siparisId, sebep, olusturan) {
+    const s = await pool.query('SELECT * FROM ecom_siparis WHERE id=$1', [siparisId]);
+    if (!s.rows.length) throw new Error('Sipariş bulunamadı');
+    const o = s.rows[0];
+
+    const r = await pool.query(`
+      INSERT INTO iade_kayit (siparis_id, kanal, siparis_no, kargo_firma, kargo_takip, sebep, olusturan)
+      VALUES ($1,$2,$3,$4,$5,$6,$7)
+      ON CONFLICT (kanal, siparis_no) DO UPDATE SET
+        kargo_takip = COALESCE(EXCLUDED.kargo_takip, iade_kayit.kargo_takip)
+      RETURNING id, (xmax = 0) AS yeni`,
+      [o.id, o.kanal, o.siparis_no, o.kargo_firma, o.kargo_takip, sebep || 'diger', olusturan || 'sistem']);
+
+    const iadeId = r.rows[0].id;
+
+    // Kalemler siparişten kopyalanıyor: Nestro kolide ne olması gerektiğini
+    // görmeli. Zaten işlenmiş bir kaydın kalemlerine dokunmuyoruz.
+    const mevcut = await pool.query('SELECT durum FROM iade_kayit WHERE id=$1', [iadeId]);
+    if (mevcut.rows[0].durum !== 'islendi') {
+      const k = await pool.query('SELECT sku, adet FROM ecom_kalem WHERE siparis_id=$1', [o.id]);
+      for (const x of k.rows) {
+        await pool.query(`
+          INSERT INTO iade_kalem (iade_id, sku, urun, koli_adedi, kutu_toplam)
+          VALUES ($1,$2,$3,$4,$5)
+          ON CONFLICT (iade_id, sku) DO UPDATE SET
+            koli_adedi = EXCLUDED.koli_adedi, kutu_toplam = EXCLUDED.kutu_toplam`,
+          [iadeId, x.sku, urunAdi(x.sku), x.adet, x.adet * koliIci(x.sku)]);
+      }
+    }
+    return { id: iadeId, yeni: r.rows[0].yeni };
+  }
+
+  router.post('/iade/olustur', async (req, res) => {
+    try {
+      const { siparis_id, sebep, olusturan } = req.body || {};
+      if (!siparis_id) return res.status(400).json({ error: 'siparis_id gerekli' });
+      res.json(await iadeOlustur(siparis_id, sebep, olusturan));
+    } catch (e) { res.status(500).json({ error: e.message }); }
+  });
+
+  // Pazaryerinin iade/teslim edilemedi dediği siparişler için kayıt aç.
+  router.post('/iade/otomatik-tara', async (req, res) => {
+    try {
+      const gun = parseInt(req.body?.gun, 10) || 60;
+      const aday = await pool.query(`
+        SELECT s.id, s.durum, s.kanal
+          FROM ecom_siparis s
+          LEFT JOIN iade_kayit i ON i.kanal = s.kanal AND i.siparis_no = s.siparis_no
+         WHERE i.id IS NULL
+           AND s.tarih > NOW() - ($1 || ' days')::interval
+           AND (
+             (s.kanal='trendyol' AND s.durum IN ('Returned','UnDelivered'))
+             -- Shopify'da iade parasal; kargoya verilmemişse fiziksel dönüş yok.
+             OR (s.kanal='shopify' AND s.iade AND s.kargo_takip IS NOT NULL)
+           )`, [String(gun)]);
+
+      let acilan = 0;
+      for (const a of aday.rows) {
+        const sebep = a.durum === 'UnDelivered' ? 'teslim_edilemedi' : 'musteri_iadesi';
+        const r = await iadeOlustur(a.id, sebep, 'sistem');
+        if (r.yeni) acilan++;
+      }
+      res.json({ ok: true, incelenen: aday.rowCount, acilan });
+    } catch (e) {
+      console.error('iade/otomatik-tara:', e.message);
+      res.status(500).json({ error: e.message });
+    }
+  });
+
+  router.post('/iade/:id/geldi', async (req, res) => {
+    try {
+      const r = await pool.query(`
+        UPDATE iade_kayit SET durum='geldi', geldi_at=NOW(),
+               kargo_firma=COALESCE($2, kargo_firma)
+         WHERE id=$1 AND durum='bekliyor' RETURNING id, durum`,
+        [req.params.id, req.body?.kargo_firma || null]);
+      if (!r.rows.length) return res.status(409).json({ error: 'Kayıt bekliyor durumunda değil' });
+      res.json(r.rows[0]);
+    } catch (e) { res.status(500).json({ error: e.message }); }
+  });
+
+  // Hasar girişi: her SKU için kaç kutu hasarlı. Sağlam = toplam − hasarlı.
+  router.post('/iade/:id/isle', async (req, res) => {
+    const id = req.params.id;
+    try {
+      const kayit = await pool.query('SELECT durum FROM iade_kayit WHERE id=$1', [id]);
+      if (!kayit.rows.length) return res.status(404).json({ error: 'Kayıt yok' });
+
+      const girilen = req.body?.kalemler || [];
+      if (!Array.isArray(girilen) || !girilen.length) {
+        return res.status(400).json({ error: 'kalemler gerekli' });
+      }
+
+      for (const g of girilen) {
+        const mevcut = await pool.query(
+          'SELECT kutu_toplam FROM iade_kalem WHERE iade_id=$1 AND sku=$2', [id, g.sku]);
+        if (!mevcut.rows.length) continue;
+        const toplam = mevcut.rows[0].kutu_toplam;
+        // Hasarlı sayısı toplamı aşamaz; aşarsa sağlam negatife düşer ve
+        // havuz bozulur.
+        const hasarli = Math.min(Math.max(parseInt(g.kutu_hasarli, 10) || 0, 0), toplam);
+        await pool.query(
+          `UPDATE iade_kalem SET kutu_hasarli=$3, kutu_saglam=$4 WHERE iade_id=$1 AND sku=$2`,
+          [id, g.sku, hasarli, toplam - hasarli]);
+      }
+
+      const r = await pool.query(`
+        UPDATE iade_kayit SET durum='islendi', islendi_at=NOW(),
+               isleyen=COALESCE($2, isleyen), aciklama=COALESCE($3, aciklama)
+         WHERE id=$1 RETURNING id, durum, islendi_at`,
+        [id, req.body?.isleyen || null, req.body?.aciklama || null]);
+
+      const kalemler = await pool.query(
+        'SELECT sku, urun, kutu_toplam, kutu_saglam, kutu_hasarli FROM iade_kalem WHERE iade_id=$1', [id]);
+      res.json({ ...r.rows[0], kalemler: kalemler.rows });
+    } catch (e) {
+      console.error('iade/isle:', e.message);
+      res.status(500).json({ error: e.message });
+    }
+  });
+
+  router.get('/iade/liste', async (req, res) => {
+    try {
+      const durum = req.query.durum;
+      const limit = Math.min(parseInt(req.query.limit, 10) || 100, 500);
+      const r = await pool.query(`
+        SELECT i.*, i.olusturuldu::text AS olusturuldu_t,
+               COALESCE(json_agg(json_build_object(
+                 'sku', k.sku, 'urun', k.urun, 'koli_adedi', k.koli_adedi,
+                 'kutu_toplam', k.kutu_toplam, 'kutu_saglam', k.kutu_saglam,
+                 'kutu_hasarli', k.kutu_hasarli
+               )) FILTER (WHERE k.id IS NOT NULL), '[]') AS kalemler
+          FROM iade_kayit i
+          LEFT JOIN iade_kalem k ON k.iade_id = i.id
+         WHERE ($1::text IS NULL OR i.durum = $1)
+         GROUP BY i.id
+         ORDER BY i.olusturuldu DESC
+         LIMIT $2`, [durum || null, limit]);
+
+      const sayim = await pool.query(
+        'SELECT durum, COUNT(*)::int AS adet FROM iade_kayit GROUP BY durum');
+      res.json({ sonuc: r.rows, sayim: sayim.rows });
+    } catch (e) {
+      console.error('iade/liste:', e.message);
+      res.status(500).json({ error: e.message });
+    }
+  });
+
+  // Kutu havuzu — ayrı sayaç tablosu TUTMUYORUZ, kalemlerden türetiliyor.
+  // Sayaç tutsaydık iade düzeltildiğinde havuz kayar ve sessizce yanlışlanırdı.
+  router.get('/iade/havuz', async (req, res) => {
+    try {
+      const r = await pool.query(`
+        SELECT k.sku, MAX(k.urun) AS urun,
+               COALESCE(SUM(k.kutu_saglam),0)::int  AS saglam_kutu,
+               COALESCE(SUM(k.kutu_hasarli),0)::int AS hasarli_kutu,
+               COALESCE(SUM(k.kutu_toplam),0)::int  AS toplam_kutu
+          FROM iade_kalem k
+          JOIN iade_kayit i ON i.id = k.iade_id
+         WHERE i.durum = 'islendi'
+         GROUP BY k.sku`);
+
+      const havuz = r.rows.map(x => ({
+        ...x,
+        hazir_koli: Math.floor(x.saglam_kutu / 4),
+        acik_kutu: x.saglam_kutu % 4,
+        hasar_orani: x.toplam_kutu ? +(100 * x.hasarli_kutu / x.toplam_kutu).toFixed(1) : 0,
+      }));
+      res.json({ havuz, koli_ici: 4 });
+    } catch (e) {
+      console.error('iade/havuz:', e.message);
       res.status(500).json({ error: e.message });
     }
   });
