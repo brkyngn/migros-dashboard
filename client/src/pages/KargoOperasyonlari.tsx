@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
-  fetchIadeListe, fetchIadeHavuz, iadeAra, iadeGeldi, iadeIsle,
+  fetchIadeListe, fetchIadeHavuz, iadeAra, iadeGeldi, iadeGeriAl, iadeIsle,
   iadeOlustur, iadeOtomatikTara,
 } from '../api/ecommerce';
 import type { IadeKayit, IadeHavuz, AramaSonuc } from '../api/ecommerce';
