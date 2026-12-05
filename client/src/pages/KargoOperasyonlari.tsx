@@ -94,10 +94,16 @@ function IadeKarti({ k, yenile }: { k: IadeKayit; yenile: () => void }) {
             <div className="font-semibold text-gray-800 text-sm truncate">
               {KANAL_AD[k.kanal] || k.kanal} · {k.siparis_no}
             </div>
-            <div className="text-xs text-gray-500 mt-0.5 break-all">
+            <div className="text-xs text-gray-500 mt-0.5 truncate">
               {k.kargo_firma || 'kargo bilinmiyor'}
-              {k.kargo_takip ? ` · ${k.kargo_takip}` : ''}
             </div>
+            {/* Takip no kendi satırında ve eşgenişlikli: depocu bunu eldeki
+                etiketle karşılaştırıyor, rakam ortasından kırılmamalı. */}
+            {k.kargo_takip && (
+              <div className="font-mono text-[13px] text-gray-800 tracking-tight mt-0.5">
+                {k.kargo_takip}
+              </div>
+            )}
           </div>
           <DurumRozeti durum={k.durum} />
         </div>
@@ -271,9 +277,10 @@ export default function KargoOperasyonlari() {
                   <div className="font-medium text-sm text-gray-800">
                     {KANAL_AD[s.kanal] || s.kanal} · {s.siparis_no}
                   </div>
-                  <div className="text-xs text-gray-500 break-all">
-                    {s.kargo_firma || '—'} {s.kargo_takip ? `· ${s.kargo_takip}` : ''}
-                  </div>
+                  <div className="text-xs text-gray-500 truncate">{s.kargo_firma || '—'}</div>
+                  {s.kargo_takip && (
+                    <div className="font-mono text-[13px] text-gray-800 tracking-tight">{s.kargo_takip}</div>
+                  )}
                   <div className="text-xs text-gray-600 mt-1">
                     {s.kalemler.map(x => `${x.urun} ${x.koli} koli`).join(' · ')} ({s.kutu_adedi} kutu)
                   </div>
