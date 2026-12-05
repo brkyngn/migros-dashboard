@@ -1011,6 +1011,22 @@ function iadeRoutes(pool) {
     } catch (e) { res.status(500).json({ error: e.message }); }
   });
 
+  // Yanlışlıkla "geldi" işaretlenen kaydı geri al. Kaydırırken düğmeye
+  // basmak kolay; geri dönüş yolu olmazsa kayıt yanlış durumda kalıyor.
+  // Yalnızca 'geldi'den dönülebilir: işlenmiş kaydı geri almak kutu
+  // sayımlarını da sıfırlamayı gerektirir, o ayrı bir karar.
+  router.post('/iade/:id/geri-al', async (req, res) => {
+    try {
+      const r = await pool.query(`
+        UPDATE iade_kayit SET durum='bekliyor', geldi_at=NULL
+         WHERE id=$1 AND durum='geldi' RETURNING id, durum`, [req.params.id]);
+      if (!r.rows.length) {
+        return res.status(409).json({ error: 'Yalnızca "geldi" durumundaki kayıt geri alınabilir' });
+      }
+      res.json(r.rows[0]);
+    } catch (e) { res.status(500).json({ error: e.message }); }
+  });
+
   // Hasar girişi: her SKU için kaç kutu hasarlı. Sağlam = toplam − hasarlı.
   router.post('/iade/:id/isle', async (req, res) => {
     const id = req.params.id;

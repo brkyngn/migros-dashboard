@@ -133,6 +133,17 @@ function IadeKarti({ k, guncelle, havuzYenile }: {
     finally { setKaydediyor(false); }
   };
 
+  // Kaydırırken yanlışlıkla "Paket geldi"ye basmak kolay; iptal onu geri alır.
+  const geriAl = async () => {
+    setKaydediyor(true); setHata(null);
+    try {
+      await iadeGeriAl(k.id);
+      setHasar({});   // işaretlenen kutular da sıfırlansın
+      guncelle(k.durum, { ...k, durum: 'bekliyor', geldi_at: null });
+    } catch (e) { setHata(e instanceof Error ? e.message : 'Hata'); }
+    finally { setKaydediyor(false); }
+  };
+
   const isle = async () => {
     setKaydediyor(true); setHata(null);
     try {
@@ -234,10 +245,16 @@ function IadeKarti({ k, guncelle, havuzYenile }: {
                 />
               </div>
             ))}
-            <button onClick={isle} disabled={kaydediyor}
-                    className="w-full h-12 rounded-lg bg-green-600 text-white font-semibold text-sm disabled:opacity-50">
-              {kaydediyor ? 'Kaydediliyor…' : 'Kaydet'}
-            </button>
+            <div className="flex gap-2">
+              <button onClick={geriAl} disabled={kaydediyor}
+                      className="w-1/3 h-12 rounded-lg border border-gray-300 bg-white text-gray-700 font-medium text-sm disabled:opacity-50">
+                İptal
+              </button>
+              <button onClick={isle} disabled={kaydediyor}
+                      className="flex-1 h-12 rounded-lg bg-green-600 text-white font-semibold text-sm disabled:opacity-50">
+                {kaydediyor ? 'Kaydediliyor…' : 'Kaydet'}
+              </button>
+            </div>
           </div>
         )}
       </div>

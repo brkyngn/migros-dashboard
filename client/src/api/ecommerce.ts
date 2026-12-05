@@ -165,6 +165,11 @@ export const iadeGeldi = (id: number) =>
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}',
   }).then(r => json<{ id: number; durum: string }>(r));
 
+export const iadeGeriAl = (id: number) =>
+  fetch(`/api/iade/${id}/geri-al`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}',
+  }).then(r => json<{ id: number; durum: string }>(r));
+
 export const iadeIsle = (
   id: number, kalemler: { sku: string; kutu_hasarli: number }[],
   isleyen?: string, aciklama?: string,
