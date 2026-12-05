@@ -1,7 +1,7 @@
 const https = require('https');
 const { Pool } = require('pg');
 const { buildEmailData, buildEmailHTML, resendSend, formatDateTR } = require('./emailReport');
-const { ecomCek, initializeEcomTables } = require('./ecommerceRoutes');
+const { ecomCek, iadeTara, initializeEcomTables } = require('./ecommerceRoutes');
 require('dotenv').config();
 
 // Türkiye saatine göre tarih hesapla (UTC+3)
@@ -418,6 +418,16 @@ function startScheduler() {
           console.log(`✅ E-Ticaret tamamlandı — Trendyol: ${s.trendyol}, Shopify: ${s.shopify}`);
           await logToDb('E-Ticaret', 'BAŞARILI', (s.trendyol || 0) + (s.shopify || 0),
             `Trendyol: ${s.trendyol}, Shopify: ${s.shopify}`);
+          // Çekimden hemen sonra iadeleri tara: yoksa yeni iadeler ancak
+          // biri panelden "tara" düğmesine bastığında görünürdü.
+          try {
+            const t = await iadeTara(pool, 60);
+            console.log(`✅ İade taraması — ${t.acilan} yeni kayıt (${t.incelenen} aday)`);
+            if (t.acilan) await logToDb('İade Tarama', 'BAŞARILI', t.acilan, `${t.acilan} yeni iade kaydı`);
+          } catch (e) {
+            console.error('❌ İade taraması:', e.message);
+            await logToDb('İade Tarama', 'HATA', 0, e.message);
+          }
           // Migros tarafı bitmiş ama e-ticaret geç kalmışsa mail burada atılır;
           // yoksa rapor e-ticaret rakamları boş giderdi.
           if (satisBasarili && stokBasarili && !emailGonderildi) {

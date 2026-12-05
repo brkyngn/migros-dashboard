@@ -841,6 +841,80 @@ function ecommerceRoutes(pool) {
 // İade / kargo operasyonları — AYRI router.
 // Dışarıya açılan servis (SERVIS_MODU=iade) yalnızca bunu yüklüyor;
 // böylece o süreçte finans/ciro uçlarının kodu hiç bulunmuyor.
+async function iadeOlustur(pool, siparisId, sebep, olusturan) {
+  const s = await pool.query('SELECT * FROM ecom_siparis WHERE id=$1', [siparisId]);
+  if (!s.rows.length) throw new Error('Sipariş bulunamadı');
+  const o = s.rows[0];
+
+  const r = await pool.query(`
+    INSERT INTO iade_kayit (siparis_id, kanal, siparis_no, kargo_firma, kargo_takip,
+                            musteri_ad, siparis_tarihi, iade_tarihi, sebep, olusturan)
+    VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)
+    ON CONFLICT (kanal, siparis_no) DO UPDATE SET
+      kargo_takip    = COALESCE(EXCLUDED.kargo_takip, iade_kayit.kargo_takip),
+      musteri_ad     = COALESCE(EXCLUDED.musteri_ad,  iade_kayit.musteri_ad),
+      siparis_tarihi = COALESCE(EXCLUDED.siparis_tarihi, iade_kayit.siparis_tarihi),
+      iade_tarihi    = COALESCE(EXCLUDED.iade_tarihi, iade_kayit.iade_tarihi)
+    RETURNING id, (xmax = 0) AS yeni`,
+    [o.id, o.kanal, o.siparis_no, o.kargo_firma, o.kargo_takip, o.musteri_ad,
+     o.tarih, o.iade_tarihi, sebep || 'diger', olusturan || 'sistem']);
+
+  const iadeId = r.rows[0].id;
+
+  // Kalemler siparişten kopyalanıyor: Nestro kolide ne olması gerektiğini
+  // görmeli. Zaten işlenmiş bir kaydın kalemlerine dokunmuyoruz.
+  const mevcut = await pool.query('SELECT durum FROM iade_kayit WHERE id=$1', [iadeId]);
+  if (mevcut.rows[0].durum !== 'islendi') {
+    const k = await pool.query('SELECT sku, adet FROM ecom_kalem WHERE siparis_id=$1', [o.id]);
+    for (const x of k.rows) {
+      await pool.query(`
+        INSERT INTO iade_kalem (iade_id, sku, urun, koli_adedi, kutu_toplam)
+        VALUES ($1,$2,$3,$4,$5)
+        ON CONFLICT (iade_id, sku) DO UPDATE SET
+          koli_adedi = EXCLUDED.koli_adedi, kutu_toplam = EXCLUDED.kutu_toplam`,
+        [iadeId, x.sku, urunAdi(x.sku), x.adet, x.adet * koliIci(x.sku)]);
+    }
+  }
+  return { id: iadeId, yeni: r.rows[0].yeni };
+}
+
+
+// Pazaryerinin iade/teslim edilemedi dediği siparişler için kayıt aç.
+// Ajan her sabah çağırıyor; panelde de düğmesi var.
+async function iadeTara(pool, gun = 60) {
+    const aday = await pool.query(`
+      SELECT s.id, s.durum, s.kanal
+        FROM ecom_siparis s
+        LEFT JOIN iade_kayit i ON i.kanal = s.kanal AND i.siparis_no = s.siparis_no
+       WHERE i.id IS NULL
+         AND s.tarih > NOW() - ($1 || ' days')::interval
+         AND (
+           (s.kanal='trendyol' AND s.durum IN ('Returned','UnDelivered'))
+           -- Shopify'da iade parasal; kargoya verilmemişse fiziksel dönüş yok.
+           OR (s.kanal='shopify' AND s.iade AND s.kargo_takip IS NOT NULL)
+         )`, [String(gun)]);
+
+    // Mevcut kayıtların eksik tarihlerini de tamamla: açılıştaki geri
+    // doldurma tek seferlik, o an kaynak henüz boşsa bir daha çalışmıyordu.
+    await pool.query(`
+      UPDATE iade_kayit i
+         SET siparis_tarihi = COALESCE(i.siparis_tarihi, s.tarih),
+             iade_tarihi    = COALESCE(i.iade_tarihi, s.iade_tarihi),
+             musteri_ad     = COALESCE(i.musteri_ad, s.musteri_ad)
+        FROM ecom_siparis s
+       WHERE s.kanal = i.kanal AND s.siparis_no = i.siparis_no
+         AND (i.siparis_tarihi IS NULL OR i.musteri_ad IS NULL
+              OR (i.iade_tarihi IS NULL AND s.iade_tarihi IS NOT NULL))`);
+
+    let acilan = 0;
+    for (const a of aday.rows) {
+      const sebep = a.durum === 'UnDelivered' ? 'teslim_edilemedi' : 'musteri_iadesi';
+      const r = await iadeOlustur(pool, a.id, sebep, 'sistem');
+      if (r.yeni) acilan++;
+    }
+  return { incelenen: aday.rowCount, acilan };
+}
+
 function iadeRoutes(pool) {
   const express = require('express');
   const router = express.Router();
@@ -955,95 +1029,23 @@ function iadeRoutes(pool) {
   });
 
   // Siparişten iade kaydı aç (otomatik tarama da, Nestro'nun elle açması da buradan)
-  async function iadeOlustur(siparisId, sebep, olusturan) {
-    const s = await pool.query('SELECT * FROM ecom_siparis WHERE id=$1', [siparisId]);
-    if (!s.rows.length) throw new Error('Sipariş bulunamadı');
-    const o = s.rows[0];
-
-    const r = await pool.query(`
-      INSERT INTO iade_kayit (siparis_id, kanal, siparis_no, kargo_firma, kargo_takip,
-                              musteri_ad, siparis_tarihi, iade_tarihi, sebep, olusturan)
-      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)
-      ON CONFLICT (kanal, siparis_no) DO UPDATE SET
-        kargo_takip    = COALESCE(EXCLUDED.kargo_takip, iade_kayit.kargo_takip),
-        musteri_ad     = COALESCE(EXCLUDED.musteri_ad,  iade_kayit.musteri_ad),
-        siparis_tarihi = COALESCE(EXCLUDED.siparis_tarihi, iade_kayit.siparis_tarihi),
-        iade_tarihi    = COALESCE(EXCLUDED.iade_tarihi, iade_kayit.iade_tarihi)
-      RETURNING id, (xmax = 0) AS yeni`,
-      [o.id, o.kanal, o.siparis_no, o.kargo_firma, o.kargo_takip, o.musteri_ad,
-       o.tarih, o.iade_tarihi, sebep || 'diger', olusturan || 'sistem']);
-
-    const iadeId = r.rows[0].id;
-
-    // Kalemler siparişten kopyalanıyor: Nestro kolide ne olması gerektiğini
-    // görmeli. Zaten işlenmiş bir kaydın kalemlerine dokunmuyoruz.
-    const mevcut = await pool.query('SELECT durum FROM iade_kayit WHERE id=$1', [iadeId]);
-    if (mevcut.rows[0].durum !== 'islendi') {
-      const k = await pool.query('SELECT sku, adet FROM ecom_kalem WHERE siparis_id=$1', [o.id]);
-      for (const x of k.rows) {
-        await pool.query(`
-          INSERT INTO iade_kalem (iade_id, sku, urun, koli_adedi, kutu_toplam)
-          VALUES ($1,$2,$3,$4,$5)
-          ON CONFLICT (iade_id, sku) DO UPDATE SET
-            koli_adedi = EXCLUDED.koli_adedi, kutu_toplam = EXCLUDED.kutu_toplam`,
-          [iadeId, x.sku, urunAdi(x.sku), x.adet, x.adet * koliIci(x.sku)]);
-      }
-    }
-    return { id: iadeId, yeni: r.rows[0].yeni };
-  }
-
   router.post('/iade/olustur', async (req, res) => {
     try {
       const { siparis_id, sebep, olusturan } = req.body || {};
       if (!siparis_id) return res.status(400).json({ error: 'siparis_id gerekli' });
-      res.json(await iadeOlustur(siparis_id, sebep, olusturan));
+      res.json(await iadeOlustur(pool, siparis_id, sebep, olusturan));
     } catch (e) { res.status(500).json({ error: e.message }); }
   });
 
-  // Pazaryerinin iade/teslim edilemedi dediği siparişler için kayıt aç.
   router.post('/iade/otomatik-tara', async (req, res) => {
     try {
-      const gun = parseInt(req.body?.gun, 10) || 60;
-      const aday = await pool.query(`
-        SELECT s.id, s.durum, s.kanal
-          FROM ecom_siparis s
-          LEFT JOIN iade_kayit i ON i.kanal = s.kanal AND i.siparis_no = s.siparis_no
-         WHERE i.id IS NULL
-           AND s.tarih > NOW() - ($1 || ' days')::interval
-           AND (
-             (s.kanal='trendyol' AND s.durum IN ('Returned','UnDelivered'))
-             -- Shopify'da iade parasal; kargoya verilmemişse fiziksel dönüş yok.
-             OR (s.kanal='shopify' AND s.iade AND s.kargo_takip IS NOT NULL)
-           )`, [String(gun)]);
-
-      let acilan = 0;
-      for (const a of aday.rows) {
-        const sebep = a.durum === 'UnDelivered' ? 'teslim_edilemedi' : 'musteri_iadesi';
-        const r = await iadeOlustur(a.id, sebep, 'sistem');
-        if (r.yeni) acilan++;
-      }
-      res.json({ ok: true, incelenen: aday.rowCount, acilan });
+      res.json({ ok: true, ...(await iadeTara(pool, parseInt(req.body?.gun, 10) || 60)) });
     } catch (e) {
       console.error('iade/otomatik-tara:', e.message);
       res.status(500).json({ error: e.message });
     }
   });
 
-  router.post('/iade/:id/geldi', async (req, res) => {
-    try {
-      const r = await pool.query(`
-        UPDATE iade_kayit SET durum='geldi', geldi_at=NOW(),
-               kargo_firma=COALESCE($2, kargo_firma)
-         WHERE id=$1 AND durum='bekliyor' RETURNING id, durum`,
-        [req.params.id, req.body?.kargo_firma || null]);
-      if (!r.rows.length) return res.status(409).json({ error: 'Kayıt bekliyor durumunda değil' });
-      res.json(r.rows[0]);
-    } catch (e) { res.status(500).json({ error: e.message }); }
-  });
-
-  // Yanlışlıkla "geldi" işaretlenen kaydı geri al. Kaydırırken düğmeye
-  // basmak kolay; geri dönüş yolu olmazsa kayıt yanlış durumda kalıyor.
-  // Yalnızca 'geldi'den dönülebilir: işlenmiş kaydı geri almak kutu
   // sayımlarını da sıfırlamayı gerektirir, o ayrı bir karar.
   router.post('/iade/:id/geri-al', async (req, res) => {
     try {
@@ -1154,4 +1156,4 @@ function iadeRoutes(pool) {
   return router;
 }
 
-module.exports = { ecommerceRoutes, iadeRoutes, initializeEcomTables, ecomCek, genelOzet };
+module.exports = { ecommerceRoutes, iadeRoutes, iadeTara, initializeEcomTables, ecomCek, genelOzet };
