@@ -102,6 +102,84 @@ export async function fetchGenelOzet(
   return res.json();
 }
 
+// ---- İade / kargo operasyonları ----------------------------------------
+
+export type IadeDurum = 'bekliyor' | 'geldi' | 'islendi';
+
+export interface IadeKalem {
+  sku: string; urun: string;
+  koli_adedi: number; kutu_toplam: number;
+  kutu_saglam: number; kutu_hasarli: number;
+}
+
+export interface IadeKayit {
+  id: number; siparis_id: number | null;
+  kanal: string; siparis_no: string;
+  kargo_firma: string | null; kargo_takip: string | null;
+  sebep: string; durum: IadeDurum;
+  olusturan: string | null; isleyen: string | null;
+  geldi_at: string | null; islendi_at: string | null;
+  aciklama: string | null; olusturuldu_t: string;
+  kalemler: IadeKalem[];
+}
+
+export interface IadeHavuz {
+  sku: string; urun: string;
+  saglam_kutu: number; hasarli_kutu: number; toplam_kutu: number;
+  hazir_koli: number; acik_kutu: number; hasar_orani: number;
+}
+
+export interface AramaSonuc {
+  id: number; kanal: string; siparis_no: string; tarih: string;
+  durum: string; sehir: string | null;
+  kargo_firma: string | null; kargo_takip: string | null;
+  kalemler: { sku: string; urun: string; adet: number; koli: number; kutu: number }[];
+  koli_adedi: number; kutu_adedi: number; iade_adayi: boolean;
+}
+
+async function json<T>(r: Response): Promise<T> {
+  const v = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error((v as { error?: string }).error || 'İstek başarısız');
+  return v as T;
+}
+
+export const fetchIadeListe = (durum?: string) =>
+  fetch(`/api/iade/liste?${q({ durum, limit: '300' })}`)
+    .then(r => json<{ sonuc: IadeKayit[]; sayim: { durum: string; adet: number }[] }>(r));
+
+export const fetchIadeHavuz = () =>
+  fetch('/api/iade/havuz').then(r => json<{ havuz: IadeHavuz[]; koli_ici: number }>(r));
+
+export const iadeAra = (soru: string) =>
+  fetch(`/api/iade/ara?${q({ q: soru })}`)
+    .then(r => json<{ aranan: string; normalize: string; sonuc: AramaSonuc[] }>(r));
+
+export const iadeGeldi = (id: number) =>
+  fetch(`/api/iade/${id}/geldi`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}',
+  }).then(r => json<{ id: number; durum: string }>(r));
+
+export const iadeIsle = (
+  id: number, kalemler: { sku: string; kutu_hasarli: number }[],
+  isleyen?: string, aciklama?: string,
+) =>
+  fetch(`/api/iade/${id}/isle`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ kalemler, isleyen, aciklama }),
+  }).then(r => json<{ id: number; durum: string; kalemler: IadeKalem[] }>(r));
+
+export const iadeOlustur = (siparis_id: number, sebep: string, olusturan?: string) =>
+  fetch('/api/iade/olustur', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ siparis_id, sebep, olusturan }),
+  }).then(r => json<{ id: number; yeni: boolean }>(r));
+
+export const iadeOtomatikTara = (gun = 60) =>
+  fetch('/api/iade/otomatik-tara', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ gun }),
+  }).then(r => json<{ ok: boolean; incelenen: number; acilan: number }>(r));
+
 export async function ecomCek(kanal: EcomKanal, gun: number) {
   const res = await fetch('/api/ecom/cek', {
     method: 'POST',

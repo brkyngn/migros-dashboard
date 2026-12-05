@@ -21,6 +21,7 @@ import Cari from './pages/Cari';
 import EcomSales from './pages/EcomSales';
 import EcomChannels from './pages/EcomChannels';
 import GeneralDashboard from './pages/GeneralDashboard';
+import KargoOperasyonlari from './pages/KargoOperasyonlari';
 import type { Page } from './types';
 
 export default function App() {
@@ -75,6 +76,7 @@ export default function App() {
           {page === 'ecom-trendyol'    && <EcomSales key="trendyol" kanal="trendyol" baslik="Trendyol" renk="#f5a623" />}
           {page === 'ecom-shopify'     && <EcomSales key="shopify"  kanal="shopify"  baslik="KittyCady.com" renk="#1A3A5C" />}
           {page === 'ecom-kanallar'    && <EcomChannels />}
+          {page === 'ecom-kargo'       && <KargoOperasyonlari />}
           {page === 'expenses'         && <Expenses />}
           {page === 'banka'            && <Banka />}
           {page === 'cari'             && <Cari />}

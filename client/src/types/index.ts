@@ -56,4 +56,4 @@ export interface FetchLog {
   cekme_tarihi: string;
 }
 
-export type Page = 'genel' | 'dashboard' | 'sales' | 'stock-alerts' | 'turnover' | 'reports' | 'daily-report' | 'daily-stock' | 'stock-comparison' | 'store-types' | 'availability' | 'stock-availability' | 'campaign' | 'expenses' | 'pnl' | 'finance-settings' | 'banka' | 'cari' | 'ecom-trendyol' | 'ecom-shopify' | 'ecom-kanallar';
+export type Page = 'genel' | 'dashboard' | 'sales' | 'stock-alerts' | 'turnover' | 'reports' | 'daily-report' | 'daily-stock' | 'stock-comparison' | 'store-types' | 'availability' | 'stock-availability' | 'campaign' | 'expenses' | 'pnl' | 'finance-settings' | 'banka' | 'cari' | 'ecom-trendyol' | 'ecom-shopify' | 'ecom-kanallar' | 'ecom-kargo';
