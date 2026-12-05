@@ -92,6 +92,9 @@ function IadeKarti({ k, yenile }: { k: IadeKayit; yenile: () => void }) {
         <div className="flex items-start justify-between gap-2">
           <div className="min-w-0">
             <div className="font-semibold text-gray-800 text-sm truncate">
+              {k.musteri_ad || 'İsim yok'}
+            </div>
+            <div className="text-xs text-gray-500">
               {KANAL_AD[k.kanal] || k.kanal} · {k.siparis_no}
             </div>
             <div className="text-xs text-gray-500 mt-0.5 truncate">
@@ -248,7 +251,7 @@ export default function KargoOperasyonlari() {
             value={arama}
             onChange={e => setArama(e.target.value)}
             onKeyDown={e => e.key === 'Enter' && ara()}
-            placeholder="Kargo takip veya sipariş no"
+            placeholder="Takip no, sipariş no veya müşteri adı"
             inputMode="search"
             className="flex-1 min-w-0 h-12 px-3 rounded-lg border border-gray-200 text-sm"
           />
@@ -275,6 +278,9 @@ export default function KargoOperasyonlari() {
               <div className="flex items-start justify-between gap-2">
                 <div className="min-w-0">
                   <div className="font-medium text-sm text-gray-800">
+                    {s.musteri_ad || 'İsim yok'}
+                  </div>
+                  <div className="text-xs text-gray-500">
                     {KANAL_AD[s.kanal] || s.kanal} · {s.siparis_no}
                   </div>
                   <div className="text-xs text-gray-500 truncate">{s.kargo_firma || '—'}</div>

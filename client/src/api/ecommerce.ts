@@ -116,6 +116,7 @@ export interface IadeKayit {
   id: number; siparis_id: number | null;
   kanal: string; siparis_no: string;
   kargo_firma: string | null; kargo_takip: string | null;
+  musteri_ad: string | null;
   sebep: string; durum: IadeDurum;
   olusturan: string | null; isleyen: string | null;
   geldi_at: string | null; islendi_at: string | null;
@@ -133,6 +134,7 @@ export interface AramaSonuc {
   id: number; kanal: string; siparis_no: string; tarih: string;
   durum: string; sehir: string | null;
   kargo_firma: string | null; kargo_takip: string | null;
+  musteri_ad: string | null;
   kalemler: { sku: string; urun: string; adet: number; koli: number; kutu: number }[];
   koli_adedi: number; kutu_adedi: number; iade_adayi: boolean;
 }

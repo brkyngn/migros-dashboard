@@ -61,7 +61,9 @@ async function initializeEcomTables(pool) {
   // var olduğu için CREATE TABLE bunları getirmez.
   // İade operasyonunda paket fiziken gelince kaydı takip numarasından
   // bulacağız, o yüzden bu alanlar şart.
-  for (const kolon of ['kargo_firma', 'kargo_takip', 'kargo_link']) {
+  // musteri_ad: iade gelince paketi eşleştirmeyi kolaylaştırıyor. Kargo
+  // etiketinde zaten yazdığı için fulfillment tarafına ek bir ifşa değil.
+  for (const kolon of ['kargo_firma', 'kargo_takip', 'kargo_link', 'musteri_ad']) {
     await pool.query(`ALTER TABLE ecom_siparis ADD COLUMN IF NOT EXISTS ${kolon} TEXT`);
   }
   await pool.query(`CREATE INDEX IF NOT EXISTS ix_ecom_siparis_takip ON ecom_siparis (kargo_takip)`);
@@ -129,6 +131,8 @@ async function initializeEcomTables(pool) {
     );
   `);
 
+  await pool.query(`ALTER TABLE iade_kayit ADD COLUMN IF NOT EXISTS musteri_ad TEXT`);
+
   await pool.query(`CREATE INDEX IF NOT EXISTS ix_iade_durum  ON iade_kayit (durum, olusturuldu DESC)`);
   await pool.query(`CREATE INDEX IF NOT EXISTS ix_iade_takip  ON iade_kayit (kargo_takip)`);
   await pool.query(`CREATE INDEX IF NOT EXISTS ix_iade_kalem  ON iade_kalem (iade_id)`);
@@ -158,8 +162,8 @@ async function siparisYaz(pool, s, kalemler) {
     INSERT INTO ecom_siparis
       (kanal, siparis_no, paket_no, tarih, durum, iptal, iade, brut, indirim,
        kargo_gelir, vergi, iade_tutar, odenen, komisyon, kdv_orani, sehir, para_birimi,
-       kargo_firma, kargo_takip, kargo_link, guncellendi)
-    VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,NOW())
+       kargo_firma, kargo_takip, kargo_link, musteri_ad, guncellendi)
+    VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,NOW())
     ON CONFLICT (kanal, siparis_no) DO UPDATE SET
       paket_no=EXCLUDED.paket_no, tarih=EXCLUDED.tarih, durum=EXCLUDED.durum,
       iptal=EXCLUDED.iptal, iade=EXCLUDED.iade, brut=EXCLUDED.brut,
@@ -171,12 +175,14 @@ async function siparisYaz(pool, s, kalemler) {
       kargo_firma=COALESCE(EXCLUDED.kargo_firma, ecom_siparis.kargo_firma),
       kargo_takip=COALESCE(EXCLUDED.kargo_takip, ecom_siparis.kargo_takip),
       kargo_link =COALESCE(EXCLUDED.kargo_link,  ecom_siparis.kargo_link),
+      musteri_ad =COALESCE(EXCLUDED.musteri_ad,  ecom_siparis.musteri_ad),
       guncellendi=NOW()
     RETURNING id`,
     [s.kanal, s.siparis_no, s.paket_no, s.tarih, s.durum, s.iptal, s.iade, s.brut,
      s.indirim, s.kargo_gelir, s.vergi, s.iade_tutar, s.odenen, s.komisyon,
      s.kdv_orani, s.sehir, s.para_birimi,
-     s.kargo_firma || null, s.kargo_takip || null, s.kargo_link || null]);
+     s.kargo_firma || null, s.kargo_takip || null, s.kargo_link || null,
+     s.musteri_ad || null]);
 
   const sid = r.rows[0].id;
   // Kalemleri sil-yaz: siparişten ürün çıkarılmış olabilir, upsert bunu yakalamaz.
@@ -293,6 +299,8 @@ async function trendyolCek(pool, baslangic, bitis) {
           // sıfırlar ve harf içeren numaralar bozulmasın.
           kargo_takip: o.cargoTrackingNumber != null ? String(o.cargoTrackingNumber) : null,
           kargo_link: o.cargoTrackingLink || null,
+          musteri_ad: [o.customerFirstName, o.customerLastName]
+            .filter(Boolean).join(' ').trim() || null,
         }, kalemler);
         toplam++;
       }
@@ -373,7 +381,7 @@ async function shopifyCek(pool, baslangic, bitis) {
           totalShippingPriceSet  { shopMoney { amount } }
           totalTaxSet            { shopMoney { amount } }
           totalRefundedSet       { shopMoney { amount } }
-          shippingAddress { city province }
+          shippingAddress { name city province }
           fulfillments(first: 5) {
             status
             trackingInfo { company number url }
@@ -457,6 +465,7 @@ async function shopifyCek(pool, baslangic, bitis) {
         kargo_firma: takip?.company || null,
         kargo_takip: takip?.number || null,
         kargo_link: takip?.url || null,
+        musteri_ad: o.shippingAddress?.name || null,
       }, kalemler);
       toplam++;
     }
@@ -790,6 +799,17 @@ function ecommerceRoutes(pool) {
     } catch (e) { res.status(500).json({ error: e.message }); }
   });
 
+  return router;
+}
+
+
+// İade / kargo operasyonları — AYRI router.
+// Dışarıya açılan servis (SERVIS_MODU=iade) yalnızca bunu yüklüyor;
+// böylece o süreçte finans/ciro uçlarının kodu hiç bulunmuyor.
+function iadeRoutes(pool) {
+  const express = require('express');
+  const router = express.Router();
+
   // ---- İade / kargo operasyonları ---------------------------------------
   //
   // Nestro elinde fiziksel paketle arama yapacak. Numara biçimleri tek tip
@@ -813,12 +833,14 @@ function ecommerceRoutes(pool) {
       const r = await pool.query(`
         SELECT s.id, s.kanal, s.siparis_no, s.tarih::text AS tarih, s.durum,
                s.iptal, s.iade, s.sehir, s.kargo_firma, s.kargo_takip, s.kargo_link,
+               s.musteri_ad,
                CASE
                  WHEN ${NORM('s.kargo_takip')} = $1 THEN 1
                  WHEN ${NORM('s.siparis_no')}  = $1 THEN 2
                  WHEN ${NORM('s.kargo_takip')} LIKE '%'||$1 THEN 3
                  WHEN $1 LIKE '%'||${NORM('s.kargo_takip')} THEN 4
-                 ELSE 5
+                 WHEN s.musteri_ad ILIKE '%'||$2||'%' THEN 5
+                 ELSE 6
                END AS oncelik
           FROM ecom_siparis s
          WHERE ${NORM('s.kargo_takip')} = $1
@@ -826,8 +848,11 @@ function ecommerceRoutes(pool) {
             OR (length(${NORM('s.kargo_takip')}) >= 6 AND ${NORM('s.kargo_takip')} LIKE '%'||$1)
             OR (length($1) >= 6 AND length(${NORM('s.kargo_takip')}) >= 6
                 AND $1 LIKE '%'||${NORM('s.kargo_takip')})
+            -- Müşteri adıyla arama: numara okunamıyorsa (etiket yırtık,
+            -- barkod silik) isimden bulmak tek çare oluyor.
+            OR ($2 <> '' AND s.musteri_ad ILIKE '%'||$2||'%')
          ORDER BY oncelik, s.tarih DESC
-         LIMIT 20`, [q]);
+         LIMIT 20`, [q, ham.trim()]);
 
       if (!r.rows.length) return res.json({ aranan: ham, normalize: q, sonuc: [] });
 
@@ -872,12 +897,14 @@ function ecommerceRoutes(pool) {
     const o = s.rows[0];
 
     const r = await pool.query(`
-      INSERT INTO iade_kayit (siparis_id, kanal, siparis_no, kargo_firma, kargo_takip, sebep, olusturan)
-      VALUES ($1,$2,$3,$4,$5,$6,$7)
+      INSERT INTO iade_kayit (siparis_id, kanal, siparis_no, kargo_firma, kargo_takip, musteri_ad, sebep, olusturan)
+      VALUES ($1,$2,$3,$4,$5,$6,$7,$8)
       ON CONFLICT (kanal, siparis_no) DO UPDATE SET
-        kargo_takip = COALESCE(EXCLUDED.kargo_takip, iade_kayit.kargo_takip)
+        kargo_takip = COALESCE(EXCLUDED.kargo_takip, iade_kayit.kargo_takip),
+        musteri_ad  = COALESCE(EXCLUDED.musteri_ad,  iade_kayit.musteri_ad)
       RETURNING id, (xmax = 0) AS yeni`,
-      [o.id, o.kanal, o.siparis_no, o.kargo_firma, o.kargo_takip, sebep || 'diger', olusturan || 'sistem']);
+      [o.id, o.kanal, o.siparis_no, o.kargo_firma, o.kargo_takip, o.musteri_ad,
+       sebep || 'diger', olusturan || 'sistem']);
 
     const iadeId = r.rows[0].id;
 
@@ -1044,4 +1071,4 @@ function ecommerceRoutes(pool) {
   return router;
 }
 
-module.exports = { ecommerceRoutes, initializeEcomTables, ecomCek, genelOzet };
+module.exports = { ecommerceRoutes, iadeRoutes, initializeEcomTables, ecomCek, genelOzet };
