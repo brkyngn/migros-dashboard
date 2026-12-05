@@ -6,13 +6,14 @@
   "scripts": {
     "postinstall": "npm --prefix client install",
     "build": "npm --prefix client run build",
-    "start": "concurrently \"node server.js\" \"node agent.js\"",
+    "start": "node start.js",
     "agent": "node agent.js",
     "docker:build": "docker-compose build",
     "docker:up": "docker-compose up -d",
     "docker:down": "docker-compose down",
     "docker:logs": "docker-compose logs -f",
-    "start:iade": "node iadeServer.js"
+    "start:iade": "node iadeServer.js",
+    "start:tam": "concurrently \"node server.js\" \"node agent.js\""
   },
   "keywords": [
     "migros",
