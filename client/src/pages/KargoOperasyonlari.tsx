@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   fetchIadeListe, fetchIadeHavuz, iadeAra, iadeGeldi, iadeIsle,
   iadeOlustur, iadeOtomatikTara,
@@ -96,7 +96,11 @@ function Kutular({ toplam, secili, degisti }: {
   );
 }
 
-function IadeKarti({ k, yenile }: { k: IadeKayit; yenile: () => void }) {
+function IadeKarti({ k, guncelle, havuzYenile }: {
+  k: IadeKayit;
+  guncelle: (eskiDurum: string, yeni: IadeKayit) => void;
+  havuzYenile: () => void;
+}) {
   // sku → hasarlı işaretlenen kutu indeksleri
   const [hasar, setHasar] = useState<Record<string, Set<number>>>({});
   const [kaydediyor, setKaydediyor] = useState(false);
@@ -104,27 +108,50 @@ function IadeKarti({ k, yenile }: { k: IadeKayit; yenile: () => void }) {
 
   const hasarliSayisi = (sku: string) => hasar[sku]?.size ?? 0;
 
+  // Kart "geldi"ye geçince ekranda kalsın: liste yeniden kurulmadığı için
+  // yerinden oynamıyor, ama alta doğru büyüdüğünden görüş alanının dışına
+  // taşabilir. 'nearest' yalnızca gerekiyorsa kaydırır.
+  const kartRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (k.durum === 'geldi') {
+      kartRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    }
+  }, [k.durum]);
+
   const saglamToplam = k.kalemler.reduce((t, x) => t + x.kutu_saglam, 0);
   const hasarliToplam = k.kalemler.reduce((t, x) => t + x.kutu_hasarli, 0);
 
+  // Listeyi yeniden ÇEKMİYORUZ: tüm kartlar yeniden kurulunca sayfa
+  // kayıyor ve operatör üzerinde çalıştığı kutuyu kaybediyor. Yalnızca
+  // bu kaydı yerinde güncelliyoruz, kart yerinde durup büyüyor.
   const geldi = async () => {
     setKaydediyor(true); setHata(null);
-    try { await iadeGeldi(k.id); yenile(); }
-    catch (e) { setHata(e instanceof Error ? e.message : 'Hata'); }
+    try {
+      await iadeGeldi(k.id);
+      guncelle(k.durum, { ...k, durum: 'geldi', geldi_at: new Date().toISOString() });
+    } catch (e) { setHata(e instanceof Error ? e.message : 'Hata'); }
     finally { setKaydediyor(false); }
   };
 
   const isle = async () => {
     setKaydediyor(true); setHata(null);
     try {
-      await iadeIsle(k.id, k.kalemler.map(x => ({ sku: x.sku, kutu_hasarli: hasarliSayisi(x.sku) })));
-      yenile();
+      const r = await iadeIsle(k.id, k.kalemler.map(x => ({ sku: x.sku, kutu_hasarli: hasarliSayisi(x.sku) })));
+      guncelle(k.durum, {
+        ...k, durum: 'islendi', islendi_at: new Date().toISOString(),
+        kalemler: r.kalemler,
+      });
+      havuzYenile();   // havuz listenin ÜSTÜNDE, yalnız o değişiyor
     } catch (e) { setHata(e instanceof Error ? e.message : 'Hata'); }
     finally { setKaydediyor(false); }
   };
 
   return (
-    <div className="bg-white rounded-xl border border-gray-200 overflow-hidden">
+    <div ref={kartRef}
+         className={`bg-white rounded-xl border overflow-hidden transition-shadow
+           ${k.durum === 'geldi'
+             ? 'border-cyan-500 ring-2 ring-cyan-200 shadow-md'
+             : 'border-gray-200'}`}>
       <div className="p-4 space-y-2">
         <div className="flex items-start justify-between gap-2">
           <div className="min-w-0">
@@ -232,6 +259,25 @@ export default function KargoOperasyonlari() {
   const [aramaSonuc, setAramaSonuc] = useState<AramaSonuc[] | null>(null);
   const [aramaIade, setAramaIade] = useState<IadeKayit[] | null>(null);
 
+  // Tek kaydı yerinde değiştir + durum sayaçlarını elle düzelt.
+  // Sayaçlar için de sunucuya gitmiyoruz; gidersek liste yine yeniden kurulur.
+  const kayitGuncelle = useCallback((eskiDurum: string, yeni: IadeKayit) => {
+    const degistir = (l: IadeKayit[]) => l.map(x => (x.id === yeni.id ? yeni : x));
+    setListe(degistir);
+    setAramaIade(a => (a ? degistir(a) : a));
+    if (eskiDurum !== yeni.durum) {
+      setSayim(s => ({
+        ...s,
+        [eskiDurum]: Math.max(0, (s[eskiDurum] ?? 0) - 1),
+        [yeni.durum]: (s[yeni.durum] ?? 0) + 1,
+      }));
+    }
+  }, []);
+
+  const havuzYenile = useCallback(async () => {
+    try { setHavuz((await fetchIadeHavuz()).havuz); } catch { /* sessiz */ }
+  }, []);
+
   const yukle = useCallback(async () => {
     setYukleniyor(true); setHata(null);
     try {
@@ -320,7 +366,7 @@ export default function KargoOperasyonlari() {
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-3 md:gap-4">
             {aramaIade.map(k => (
               <IadeKarti key={`ara-${k.id}`} k={k}
-                         yenile={async () => { await yukle(); await ara(); }} />
+                         guncelle={kayitGuncelle} havuzYenile={havuzYenile} />
             ))}
           </div>
         </div>
@@ -422,7 +468,9 @@ export default function KargoOperasyonlari() {
         </div>
       ) : (
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-3 md:gap-4">
-          {liste.map(k => <IadeKarti key={k.id} k={k} yenile={yukle} />)}
+          {liste.map(k => (
+            <IadeKarti key={k.id} k={k} guncelle={kayitGuncelle} havuzYenile={havuzYenile} />
+          ))}
         </div>
       )}
 
