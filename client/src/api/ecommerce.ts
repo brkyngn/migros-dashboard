@@ -154,7 +154,11 @@ export const fetchIadeHavuz = () =>
 
 export const iadeAra = (soru: string) =>
   fetch(`/api/iade/ara?${q({ q: soru })}`)
-    .then(r => json<{ aranan: string; normalize: string; sonuc: AramaSonuc[] }>(r));
+    .then(r => json<{
+      aranan: string; normalize: string;
+      iadeler: IadeKayit[];   // mevcut iade kayıtları — asıl sonuç
+      sonuc: AramaSonuc[];    // henüz kaydı olmayan siparişler
+    }>(r));
 
 export const iadeGeldi = (id: number) =>
   fetch(`/api/iade/${id}/geldi`, {

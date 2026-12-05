@@ -862,7 +862,29 @@ function iadeRoutes(pool) {
          ORDER BY oncelik, s.tarih DESC
          LIMIT 20`, [q, ham.trim()]);
 
-      if (!r.rows.length) return res.json({ aranan: ham, normalize: q, sonuc: [] });
+      // ÖNCE iade kayıtlarında ara: Nestro'nun işi "elimdeki paketi
+      // beklediğim iadeler arasında bul". Tüm siparişlerde arama ikincil —
+      // yalnızca henüz kaydı açılmamış bir paket gelirse gerekiyor.
+      const iadeler = await pool.query(`
+        SELECT i.*, i.olusturuldu::text AS olusturuldu_t,
+               COALESCE(json_agg(json_build_object(
+                 'sku', k.sku, 'urun', k.urun, 'koli_adedi', k.koli_adedi,
+                 'kutu_toplam', k.kutu_toplam, 'kutu_saglam', k.kutu_saglam,
+                 'kutu_hasarli', k.kutu_hasarli
+               )) FILTER (WHERE k.id IS NOT NULL), '[]') AS kalemler
+          FROM iade_kayit i
+          LEFT JOIN iade_kalem k ON k.iade_id = i.id
+         WHERE ${NORM('i.kargo_takip')} = $1
+            OR ${NORM('i.siparis_no')}  = $1
+            OR (length(${NORM('i.kargo_takip')}) >= 6 AND ${NORM('i.kargo_takip')} LIKE '%'||$1)
+            OR ($2 <> '' AND i.musteri_ad ILIKE '%'||$2||'%')
+         GROUP BY i.id
+         ORDER BY i.durum = 'bekliyor' DESC, i.olusturuldu DESC
+         LIMIT 20`, [q, ham.trim()]);
+
+      if (!r.rows.length) {
+        return res.json({ aranan: ham, normalize: q, iadeler: iadeler.rows, sonuc: [] });
+      }
 
       // Kalemler: Nestro kolide ne olması gerektiğini görmeli.
       const idler = r.rows.map(x => x.id);
@@ -891,7 +913,14 @@ function iadeRoutes(pool) {
         };
       });
 
-      res.json({ aranan: ham, normalize: q, sonuc });
+      // Zaten iade kaydı açılmış siparişleri sipariş listesinden çıkar:
+      // aynı paket iki yerde görünürse hangisine basacağı belirsiz kalır.
+      const kayitli = new Set(iadeler.rows.map(x => `${x.kanal}|${x.siparis_no}`));
+      res.json({
+        aranan: ham, normalize: q,
+        iadeler: iadeler.rows,
+        sonuc: sonuc.filter(x => !kayitli.has(`${x.kanal}|${x.siparis_no}`)),
+      });
     } catch (e) {
       console.error('iade/ara:', e.message);
       res.status(500).json({ error: e.message });

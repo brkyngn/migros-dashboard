@@ -193,6 +193,7 @@ export default function KargoOperasyonlari() {
 
   const [arama, setArama] = useState('');
   const [aramaSonuc, setAramaSonuc] = useState<AramaSonuc[] | null>(null);
+  const [aramaIade, setAramaIade] = useState<IadeKayit[] | null>(null);
 
   const yukle = useCallback(async () => {
     setYukleniyor(true); setHata(null);
@@ -223,8 +224,9 @@ export default function KargoOperasyonlari() {
     setMesgul(true); setBilgi(null);
     try {
       const r = await iadeAra(arama.trim());
+      setAramaIade(r.iadeler);
       setAramaSonuc(r.sonuc);
-      if (!r.sonuc.length) setBilgi('Eşleşen sipariş bulunamadı.');
+      if (!r.iadeler.length && !r.sonuc.length) setBilgi('Eşleşen kayıt bulunamadı.');
     } catch (e) { setBilgi(e instanceof Error ? e.message : 'Arama başarısız'); }
     finally { setMesgul(false); }
   };
@@ -234,7 +236,7 @@ export default function KargoOperasyonlari() {
     try {
       const r = await iadeOlustur(s.id, 'diger', 'panel');
       setBilgi(r.yeni ? 'İade kaydı açıldı.' : 'Bu sipariş için kayıt zaten vardı.');
-      setAramaSonuc(null); setArama('');
+      setAramaSonuc(null); setAramaIade(null); setArama('');
       await yukle();
     } catch (e) { setBilgi(e instanceof Error ? e.message : 'Kayıt açılamadı'); }
     finally { setMesgul(false); }
@@ -267,11 +269,34 @@ export default function KargoOperasyonlari() {
         {bilgi && <div className="text-xs text-gray-600 bg-gray-50 rounded-lg px-3 py-2">{bilgi}</div>}
       </div>
 
+      {/* Asıl sonuç: beklenen iadeler. Aynı kartlar, aynı düğmeler —
+          paket elde dururken doğrudan işlem yapılabilsin. */}
+      {aramaIade && aramaIade.length > 0 && (
+        <div className="space-y-3">
+          <div className="flex items-center justify-between px-1">
+            <span className="font-semibold text-gray-800 text-sm">
+              İade kayıtlarında {aramaIade.length} eşleşme
+            </span>
+            <button onClick={() => { setAramaIade(null); setAramaSonuc(null); }}
+                    className="text-xs text-gray-400">kapat</button>
+          </div>
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-3 md:gap-4">
+            {aramaIade.map(k => (
+              <IadeKarti key={`ara-${k.id}`} k={k}
+                         yenile={async () => { await yukle(); await ara(); }} />
+            ))}
+          </div>
+        </div>
+      )}
+
       {aramaSonuc && aramaSonuc.length > 0 && (
         <div className="bg-white rounded-xl border border-gray-200 overflow-hidden">
           <div className="px-4 py-3 border-b border-gray-100 flex items-center justify-between">
-            <span className="font-semibold text-gray-800 text-sm">Arama sonucu</span>
-            <button onClick={() => setAramaSonuc(null)} className="text-xs text-gray-400">kapat</button>
+            <span className="font-semibold text-gray-800 text-sm">
+              Henüz iade kaydı olmayan siparişler
+            </span>
+            <button onClick={() => { setAramaSonuc(null); setAramaIade(null); }}
+                    className="text-xs text-gray-400">kapat</button>
           </div>
           {aramaSonuc.map(s => (
             <div key={`${s.kanal}-${s.id}`} className="p-4 border-b border-gray-100 last:border-0 space-y-2">
