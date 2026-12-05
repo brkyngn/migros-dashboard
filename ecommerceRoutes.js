@@ -133,6 +133,14 @@ async function initializeEcomTables(pool) {
 
   await pool.query(`ALTER TABLE iade_kayit ADD COLUMN IF NOT EXISTS musteri_ad TEXT`);
 
+  // Geri doldurma: musteri_ad alanı sonradan eklendi, önce açılmış iade
+  // kayıtlarında boş kaldı. Siparişten tamamlıyoruz (idempotent).
+  await pool.query(`
+    UPDATE iade_kayit i SET musteri_ad = s.musteri_ad
+      FROM ecom_siparis s
+     WHERE i.musteri_ad IS NULL AND s.musteri_ad IS NOT NULL
+       AND s.kanal = i.kanal AND s.siparis_no = i.siparis_no`);
+
   await pool.query(`CREATE INDEX IF NOT EXISTS ix_iade_durum  ON iade_kayit (durum, olusturuldu DESC)`);
   await pool.query(`CREATE INDEX IF NOT EXISTS ix_iade_takip  ON iade_kayit (kargo_takip)`);
   await pool.query(`CREATE INDEX IF NOT EXISTS ix_iade_kalem  ON iade_kalem (iade_id)`);

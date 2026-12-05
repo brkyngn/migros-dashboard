@@ -5,7 +5,7 @@ const path = require('path');
 const { Pool } = require('pg');
 const { buildEmailData, buildEmailHTML, resendSend, formatDateTR } = require('./emailReport');
 const { financeRoutes, initializeFinanceTables } = require('./financeRoutes');
-const { ecommerceRoutes, initializeEcomTables } = require('./ecommerceRoutes');
+const { ecommerceRoutes, iadeRoutes, initializeEcomTables } = require('./ecommerceRoutes');
 require('dotenv').config();
 
 const app = express();
@@ -52,6 +52,9 @@ const pool = new Pool({
 app.use('/api', financeRoutes(pool));
 // E-Ticaret (Trendyol + Shopify) — aynı sebeple burada kayıtlı
 app.use('/api', ecommerceRoutes(pool));
+// İade uçları ayrı router'da (dış servis yalnızca onu yüklüyor); ana panelin
+// Kargo Operasyonları sayfası da bunlara ihtiyaç duyuyor.
+app.use('/api', iadeRoutes(pool));
 
 let token = '';
 let connectionCodeRaw = '';
