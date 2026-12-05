@@ -11,7 +11,8 @@
     "docker:build": "docker-compose build",
     "docker:up": "docker-compose up -d",
     "docker:down": "docker-compose down",
-    "docker:logs": "docker-compose logs -f"
+    "docker:logs": "docker-compose logs -f",
+    "start:iade": "node iadeServer.js"
   },
   "keywords": [
     "migros",

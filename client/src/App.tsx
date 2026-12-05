@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import Sidebar from './components/layout/Sidebar';
 import Header from './components/layout/Header';
 import Dashboard from './pages/Dashboard';
@@ -22,6 +22,9 @@ import EcomSales from './pages/EcomSales';
 import EcomChannels from './pages/EcomChannels';
 import GeneralDashboard from './pages/GeneralDashboard';
 import KargoOperasyonlari from './pages/KargoOperasyonlari';
+import Giris from './pages/Giris';
+import { fetchMod, fetchOturum, cikis } from './api/auth';
+import type { ServisModu } from './api/auth';
 import type { Page } from './types';
 
 export default function App() {
@@ -30,11 +33,50 @@ export default function App() {
   const [stockFilter, setStockFilter] = useState<string | undefined>();
   const [sidebarOpen, setSidebarOpen] = useState(false);
 
+  // Aynı derleme iki serviste çalışıyor: tam panel ve Nestro'nun iade
+  // servisi. Hangisinde olduğumuzu sunucu söylüyor.
+  const [mod, setMod] = useState<ServisModu | null>(null);
+  const [kullanici, setKullanici] = useState<string | null>(null);
+
+  useEffect(() => {
+    fetchMod().then(async m => {
+      if (m === 'iade') {
+        const o = await fetchOturum();
+        setKullanici(o.girisli ? o.kullanici : null);
+      }
+      setMod(m);
+    });
+  }, []);
+
   const navigate = (p: Page, filter?: string) => {
     setPage(p);
     if (filter) setStockFilter(filter);
     setSidebarOpen(false); // sayfaya gidince kapat
   };
+
+  if (mod === null) {
+    return <div className="min-h-screen flex items-center justify-center text-gray-400 text-sm">Yükleniyor…</div>;
+  }
+
+  // ---- İade servisi: tek sayfa, menü yok, giriş zorunlu ----
+  if (mod === 'iade') {
+    if (!kullanici) return <Giris onBasarili={setKullanici} />;
+    return (
+      <div className="min-h-screen bg-sand">
+        <header className="bg-white border-b border-gray-200 px-4 py-3 flex items-center justify-between sticky top-0 z-10">
+          <div className="min-w-0">
+            <div className="font-bold text-gray-900 text-sm">KittyCady · İadeler</div>
+            <div className="text-xs text-gray-400 truncate">{kullanici}</div>
+          </div>
+          <button
+            onClick={async () => { await cikis(); setKullanici(null); }}
+            className="px-3 py-2 rounded-lg border border-gray-200 text-xs text-gray-600"
+          >Çıkış</button>
+        </header>
+        <main><KargoOperasyonlari /></main>
+      </div>
+    );
+  }
 
   return (
     <div className="flex min-h-screen">

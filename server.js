@@ -1497,6 +1497,9 @@ app.post('/api/fix-date-format', async (req, res) => {
 
 app.get('/api/health', (req, res) => res.json({ status: 'ok', timestamp: new Date().toISOString(), env: CONFIG.NODE_ENV }));
 
+// İstemci hangi serviste olduğunu buradan öğreniyor (tek derleme, iki servis).
+app.get('/api/mod', (req, res) => res.json({ mod: 'tam' }));
+
 // Veritabanı boyut teşhisi: hangi tablo ne kadar yer kaplıyor, ne hızla büyüyor.
 // Railway volume dolduğunda Postgres yazma alamaz, o yüzden izlenebilir olmalı.
 app.get('/api/debug/db-boyut', async (req, res) => {
