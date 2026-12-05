@@ -38,35 +38,72 @@ function DurumRozeti({ durum }: { durum: string }) {
 // Hasar girişi: depoda telefonla, muhtemelen eldivenle kullanılacak.
 // Yazı alanı yerine büyük artı/eksi — koli 4'ten fazla kutu içerebildiği
 // için (çok kolili sipariş) sabit 0-4 düğmesi yetmiyor.
-function Sayac({ deger, enfazla, degisti }: {
-  deger: number; enfazla: number; degisti: (v: number) => void;
+const KOLI_ICI = 4;
+
+// Kutuları olduğu gibi göster: hasarlıya dokun, üstüne kırmızı çarpı gelsin.
+// Sayaçla rakam ayarlamak yerine doğrudan nesneyi seçmek depoda daha hızlı
+// ve yanlış sayı girme ihtimalini ortadan kaldırıyor.
+function Kutular({ toplam, secili, degisti }: {
+  toplam: number; secili: Set<number>; degisti: (s: Set<number>) => void;
 }) {
-  const btn = 'w-11 h-11 rounded-lg border text-lg font-bold select-none disabled:opacity-30';
+  const koliSayisi = Math.max(1, Math.ceil(toplam / KOLI_ICI));
+  const cevir = (i: number) => {
+    const y = new Set(secili);
+    if (y.has(i)) y.delete(i); else y.add(i);
+    degisti(y);
+  };
+
   return (
-    <div className="flex items-center gap-2">
-      <button type="button" disabled={deger <= 0} onClick={() => degisti(deger - 1)}
-              className={`${btn} border-gray-300 bg-white text-gray-700`} aria-label="azalt">−</button>
-      <div className="w-12 text-center">
-        <div className={`text-xl font-bold ${deger > 0 ? 'text-red-600' : 'text-gray-400'}`}>{deger}</div>
-        <div className="text-[10px] text-gray-400">/ {enfazla}</div>
-      </div>
-      <button type="button" disabled={deger >= enfazla} onClick={() => degisti(deger + 1)}
-              className={`${btn} border-gray-300 bg-white text-gray-700`} aria-label="artır">+</button>
-      <button type="button" onClick={() => degisti(enfazla)}
-              className="ml-1 px-2 py-1.5 rounded-lg border border-gray-200 text-[11px] text-gray-600">
-        hepsi hasarlı
-      </button>
+    <div className="space-y-2">
+      {Array.from({ length: koliSayisi }).map((_, ki) => {
+        const adet = Math.min(KOLI_ICI, toplam - ki * KOLI_ICI);
+        return (
+          <div key={ki}>
+            {koliSayisi > 1 && (
+              <div className="text-[11px] text-gray-400 mb-1">{ki + 1}. koli</div>
+            )}
+            <div className="grid grid-cols-4 gap-2">
+              {Array.from({ length: adet }).map((_, bi) => {
+                const i = ki * KOLI_ICI + bi;
+                const hasarli = secili.has(i);
+                return (
+                  <button
+                    key={i} type="button" onClick={() => cevir(i)}
+                    aria-pressed={hasarli}
+                    aria-label={`${i + 1}. kutu — ${hasarli ? 'hasarlı' : 'sağlam'}`}
+                    className={`relative aspect-square rounded-xl border-2 flex items-center justify-center
+                      transition-colors select-none
+                      ${hasarli
+                        ? 'bg-red-50 border-red-500'
+                        : 'bg-white border-gray-200 active:border-gray-400'}`}
+                  >
+                    <span className={`text-2xl ${hasarli ? 'opacity-25' : ''}`}>📦</span>
+                    {hasarli && (
+                      <svg viewBox="0 0 48 48" className="absolute inset-0 w-full h-full p-2"
+                           aria-hidden="true">
+                        <path d="M8 8 L40 40 M40 8 L8 40" stroke="#dc2626" strokeWidth="7"
+                              strokeLinecap="round" fill="none" />
+                      </svg>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        );
+      })}
     </div>
   );
 }
 
 function IadeKarti({ k, yenile }: { k: IadeKayit; yenile: () => void }) {
-  const [acik, setAcik] = useState(false);
-  const [hasar, setHasar] = useState<Record<string, number>>({});
+  // sku → hasarlı işaretlenen kutu indeksleri
+  const [hasar, setHasar] = useState<Record<string, Set<number>>>({});
   const [kaydediyor, setKaydediyor] = useState(false);
   const [hata, setHata] = useState<string | null>(null);
 
-  const kutuToplam = k.kalemler.reduce((t, x) => t + x.kutu_toplam, 0);
+  const hasarliSayisi = (sku: string) => hasar[sku]?.size ?? 0;
+
   const saglamToplam = k.kalemler.reduce((t, x) => t + x.kutu_saglam, 0);
   const hasarliToplam = k.kalemler.reduce((t, x) => t + x.kutu_hasarli, 0);
 
@@ -80,8 +117,8 @@ function IadeKarti({ k, yenile }: { k: IadeKayit; yenile: () => void }) {
   const isle = async () => {
     setKaydediyor(true); setHata(null);
     try {
-      await iadeIsle(k.id, k.kalemler.map(x => ({ sku: x.sku, kutu_hasarli: hasar[x.sku] ?? 0 })));
-      setAcik(false); yenile();
+      await iadeIsle(k.id, k.kalemler.map(x => ({ sku: x.sku, kutu_hasarli: hasarliSayisi(x.sku) })));
+      yenile();
     } catch (e) { setHata(e instanceof Error ? e.message : 'Hata'); }
     finally { setKaydediyor(false); }
   };
@@ -140,40 +177,40 @@ function IadeKarti({ k, yenile }: { k: IadeKayit; yenile: () => void }) {
           </button>
         )}
 
-        {k.durum === 'geldi' && !acik && (
-          <button onClick={() => setAcik(true)}
-                  className="w-full h-12 rounded-lg bg-gray-800 text-white font-semibold text-sm">
-            Hasar girişi yap ({kutuToplam} kutu)
-          </button>
-        )}
-
-        {k.durum === 'geldi' && acik && (
+        {/* Paket geldi işaretlenince kutular DOĞRUDAN açılıyor; araya
+            "hasar girişi yap" adımı koymak gereksiz bir tıklamaydı. */}
+        {k.durum === 'geldi' && (
           <div className="space-y-3 pt-2 border-t border-gray-100">
+            <div className="text-xs text-gray-500">
+              Hasarlı kutulara dokunun, sonra kaydedin.
+            </div>
             {k.kalemler.map(x => (
-              <div key={x.sku} className="space-y-1.5">
-                <div className="text-xs font-medium text-gray-700">
-                  {x.urun} <span className="text-gray-400">· {x.kutu_toplam} kutu</span>
+              <div key={x.sku} className="space-y-2">
+                <div className="flex items-baseline justify-between">
+                  <span className="text-xs font-medium text-gray-700">{x.urun}</span>
+                  <span className="text-xs">
+                    <b className="text-green-700">{x.kutu_toplam - hasarliSayisi(x.sku)}</b>
+                    <span className="text-gray-400"> sağlam</span>
+                    {hasarliSayisi(x.sku) > 0 && (
+                      <>
+                        <span className="text-gray-300"> · </span>
+                        <b className="text-red-600">{hasarliSayisi(x.sku)}</b>
+                        <span className="text-gray-400"> hasarlı</span>
+                      </>
+                    )}
+                  </span>
                 </div>
-                <div className="flex items-center justify-between">
-                  <span className="text-xs text-gray-500">Hasarlı kutu</span>
-                  <Sayac deger={hasar[x.sku] ?? 0} enfazla={x.kutu_toplam}
-                         degisti={v => setHasar(h => ({ ...h, [x.sku]: v }))} />
-                </div>
-                <div className="text-xs text-green-700">
-                  Sağlam: <b>{x.kutu_toplam - (hasar[x.sku] ?? 0)}</b> kutu
-                </div>
+                <Kutular
+                  toplam={x.kutu_toplam}
+                  secili={hasar[x.sku] ?? new Set<number>()}
+                  degisti={s => setHasar(h => ({ ...h, [x.sku]: s }))}
+                />
               </div>
             ))}
-            <div className="flex gap-2">
-              <button onClick={() => setAcik(false)}
-                      className="flex-1 h-12 rounded-lg border border-gray-300 text-gray-700 text-sm font-medium">
-                Vazgeç
-              </button>
-              <button onClick={isle} disabled={kaydediyor}
-                      className="flex-1 h-12 rounded-lg bg-green-600 text-white font-semibold text-sm disabled:opacity-50">
-                {kaydediyor ? 'Kaydediliyor…' : 'Kaydet'}
-              </button>
-            </div>
+            <button onClick={isle} disabled={kaydediyor}
+                    className="w-full h-12 rounded-lg bg-green-600 text-white font-semibold text-sm disabled:opacity-50">
+              {kaydediyor ? 'Kaydediliyor…' : 'Kaydet'}
+            </button>
           </div>
         )}
       </div>
