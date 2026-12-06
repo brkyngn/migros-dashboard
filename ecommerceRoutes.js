@@ -323,7 +323,15 @@ async function trendyolCek(pool, baslangic, bitis) {
           .filter(h => durumlar.includes(h.status))
           .map(h => sayi(h.createdDate)).filter(Boolean).sort((a, b) => b - a)[0];
 
-        const iadeAni = anlar('Returned', 'UnDelivered');
+        // DİKKAT: 'UnDelivered' bir BAŞARISIZ TESLİM DENEMESİ, iade değil.
+        // Kargo ilk denemede bulamayıp ertesi gün teslim edebiliyor. İade
+        // tarihi ancak siparişin SON durumu iade/teslim edilemedi ise anlamlı;
+        // aksi halde teslim edilmiş bir siparişe "iade tarihi" yazıp
+        // teslim-iade farkını negatif yapıyorduk.
+        const sonDurum = o.status;
+        const iadeAni = ['Returned', 'UnDelivered'].includes(sonDurum)
+          ? anlar(sonDurum)
+          : null;
         const kargoAni = anlar('Shipped');
         const teslimAni = anlar('Delivered');
         // Son hareket: zaman çizelgesindeki en yeni kayıt, durumu ne olursa olsun.
