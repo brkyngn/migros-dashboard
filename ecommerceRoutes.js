@@ -70,6 +70,12 @@ async function initializeEcomTables(pool) {
   // açıldığı tarihle karıştırılmamalı — biz günde bir tarıyoruz, araya
   // günler girebiliyor.
   await pool.query(`ALTER TABLE ecom_siparis ADD COLUMN IF NOT EXISTS iade_tarihi TIMESTAMPTZ`);
+  // Kargo zaman çizelgesi — raporların tamamı buna dayanıyor.
+  for (const k of ['kargoya_verildi', 'teslim_tarihi', 'son_hareket']) {
+    await pool.query(`ALTER TABLE ecom_siparis ADD COLUMN IF NOT EXISTS ${k} TIMESTAMPTZ`);
+  }
+  await pool.query(`ALTER TABLE ecom_siparis ADD COLUMN IF NOT EXISTS son_hareket_durum TEXT`);
+  await pool.query(`CREATE INDEX IF NOT EXISTS ix_ecom_siparis_hareket ON ecom_siparis (son_hareket)`);
   await pool.query(`CREATE INDEX IF NOT EXISTS ix_ecom_siparis_takip ON ecom_siparis (kargo_takip)`);
 
   // Raporlar hep tarih + kanal üzerinden filtreliyor.
@@ -188,8 +194,10 @@ async function siparisYaz(pool, s, kalemler) {
     INSERT INTO ecom_siparis
       (kanal, siparis_no, paket_no, tarih, durum, iptal, iade, brut, indirim,
        kargo_gelir, vergi, iade_tutar, odenen, komisyon, kdv_orani, sehir, para_birimi,
-       kargo_firma, kargo_takip, kargo_link, musteri_ad, iade_tarihi, guncellendi)
-    VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,NOW())
+       kargo_firma, kargo_takip, kargo_link, musteri_ad, iade_tarihi,
+       kargoya_verildi, teslim_tarihi, son_hareket, son_hareket_durum, guncellendi)
+    VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,
+            $23,$24,$25,$26,NOW())
     ON CONFLICT (kanal, siparis_no) DO UPDATE SET
       paket_no=EXCLUDED.paket_no, tarih=EXCLUDED.tarih, durum=EXCLUDED.durum,
       iptal=EXCLUDED.iptal, iade=EXCLUDED.iade, brut=EXCLUDED.brut,
@@ -203,13 +211,20 @@ async function siparisYaz(pool, s, kalemler) {
       kargo_link =COALESCE(EXCLUDED.kargo_link,  ecom_siparis.kargo_link),
       musteri_ad =COALESCE(EXCLUDED.musteri_ad,  ecom_siparis.musteri_ad),
       iade_tarihi=COALESCE(EXCLUDED.iade_tarihi, ecom_siparis.iade_tarihi),
+      kargoya_verildi=COALESCE(EXCLUDED.kargoya_verildi, ecom_siparis.kargoya_verildi),
+      teslim_tarihi  =COALESCE(EXCLUDED.teslim_tarihi,   ecom_siparis.teslim_tarihi),
+      -- son_hareket ileri gidebilir, COALESCE değil GREATEST
+      son_hareket    =GREATEST(EXCLUDED.son_hareket, ecom_siparis.son_hareket),
+      son_hareket_durum=COALESCE(EXCLUDED.son_hareket_durum, ecom_siparis.son_hareket_durum),
       guncellendi=NOW()
     RETURNING id`,
     [s.kanal, s.siparis_no, s.paket_no, s.tarih, s.durum, s.iptal, s.iade, s.brut,
      s.indirim, s.kargo_gelir, s.vergi, s.iade_tutar, s.odenen, s.komisyon,
      s.kdv_orani, s.sehir, s.para_birimi,
      s.kargo_firma || null, s.kargo_takip || null, s.kargo_link || null,
-     s.musteri_ad || null, s.iade_tarihi || null]);
+     s.musteri_ad || null, s.iade_tarihi || null,
+     s.kargoya_verildi || null, s.teslim_tarihi || null,
+     s.son_hareket || null, s.son_hareket_durum || null]);
 
   const sid = r.rows[0].id;
   // Kalemleri sil-yaz: siparişten ürün çıkarılmış olabilir, upsert bunu yakalamaz.
@@ -304,9 +319,15 @@ async function trendyolCek(pool, baslangic, bitis) {
         // Bu alanlar orderDate gibi KAYMIYOR (bkz. TY_SAAT_KAYMASI_MS), olduğu
         // gibi kullanılıyor.
         const gecmis = o.packageHistories || [];
-        const iadeAni = ['Returned', 'UnDelivered']
-          .map(d => gecmis.filter(h => h.status === d).map(h => sayi(h.createdDate)))
-          .flat().filter(Boolean).sort((a, b) => b - a)[0];
+        const anlar = (...durumlar) => gecmis
+          .filter(h => durumlar.includes(h.status))
+          .map(h => sayi(h.createdDate)).filter(Boolean).sort((a, b) => b - a)[0];
+
+        const iadeAni = anlar('Returned', 'UnDelivered');
+        const kargoAni = anlar('Shipped');
+        const teslimAni = anlar('Delivered');
+        // Son hareket: zaman çizelgesindeki en yeni kayıt, durumu ne olursa olsun.
+        const sonKayit = [...gecmis].sort((a, b) => sayi(b.createdDate) - sayi(a.createdDate))[0];
 
         const durum = o.status || null;
         const iptal = TY_IPTAL.has(durum);
@@ -337,6 +358,10 @@ async function trendyolCek(pool, baslangic, bitis) {
           musteri_ad: [o.customerFirstName, o.customerLastName]
             .filter(Boolean).join(' ').trim() || null,
           iade_tarihi: iadeAni ? new Date(iadeAni) : null,
+          kargoya_verildi: kargoAni ? new Date(kargoAni) : null,
+          teslim_tarihi: teslimAni ? new Date(teslimAni) : null,
+          son_hareket: sonKayit ? new Date(sayi(sonKayit.createdDate)) : null,
+          son_hareket_durum: sonKayit?.status || null,
         }, kalemler);
         toplam++;
       }
@@ -420,8 +445,9 @@ async function shopifyCek(pool, baslangic, bitis) {
           shippingAddress { name city province }
           refunds(first: 5) { createdAt }
           fulfillments(first: 5) {
-            status
+            status displayStatus createdAt inTransitAt deliveredAt updatedAt
             trackingInfo { company number url }
+            events(first: 20) { nodes { status happenedAt } }
           }
           lineItems(first: 100) {
             nodes {
@@ -459,6 +485,11 @@ async function shopifyCek(pool, baslangic, bitis) {
       const takip = (o.fulfillments || [])
         .flatMap(f => f.trackingInfo || [])
         .find(t => t && t.number);
+      const sevk = (o.fulfillments || [])[0];
+      const sonOlay = (o.fulfillments || [])
+        .flatMap(f => f.events?.nodes || [])
+        .filter(e => e?.happenedAt)
+        .sort((a, b) => new Date(b.happenedAt) - new Date(a.happenedAt))[0];
       const kalemler = (o.lineItems?.nodes || []).map(l => {
         const brut = sayi(l.originalTotalSet?.shopMoney?.amount);
         const odenen = sayi(l.discountedTotalSet?.shopMoney?.amount);
@@ -502,6 +533,11 @@ async function shopifyCek(pool, baslangic, bitis) {
         kargo_firma: takip?.company || null,
         kargo_takip: takip?.number || null,
         kargo_link: takip?.url || null,
+        kargoya_verildi: sevk?.createdAt ? new Date(sevk.createdAt) : null,
+        teslim_tarihi: sevk?.deliveredAt ? new Date(sevk.deliveredAt) : null,
+        son_hareket: sonOlay ? new Date(sonOlay.happenedAt)
+          : (sevk?.updatedAt ? new Date(sevk.updatedAt) : null),
+        son_hareket_durum: sonOlay?.status || sevk?.displayStatus || null,
         musteri_ad: o.shippingAddress?.name || null,
         // İlk para iadesi anı = fiziksel dönüşün tetikleyicisi.
         iade_tarihi: o.refunds?.[0]?.createdAt ? new Date(o.refunds[0].createdAt) : null,
@@ -773,6 +809,114 @@ function ecommerceRoutes(pool) {
                  satirlar: [...ecom.rows, ...migros.rows] });
     } catch (e) {
       console.error('ecom/kanallar:', e.message);
+      res.status(500).json({ error: e.message });
+    }
+  });
+
+  // ---- Kargo raporları (yalnız ana panelde; Nestro'nun servisinde yok) ----
+  router.get('/kargo-rapor', async (req, res) => {
+    try {
+      const [from, to] = araligi(req);
+      const p = [from, to];
+      const ara = `s.tarih >= $1::date AND s.tarih < ($2::date + 1)`;
+
+      // Gönderinin akıbeti: teslim mi, yolda mı, iade mi.
+      const ozet = await pool.query(`
+        SELECT
+          COUNT(*)::int                                                  AS siparis,
+          COUNT(*) FILTER (WHERE s.teslim_tarihi IS NOT NULL)::int       AS teslim_edildi,
+          COUNT(*) FILTER (WHERE s.iptal)::int                           AS iptal,
+          COUNT(*) FILTER (WHERE s.durum = 'UnDelivered')::int           AS teslim_edilemedi,
+          COUNT(*) FILTER (WHERE s.iade OR s.durum = 'Returned')::int    AS iade_isaretli,
+          COUNT(*) FILTER (WHERE s.teslim_tarihi IS NULL AND NOT s.iptal
+                             AND s.durum NOT IN ('Returned','UnDelivered'))::int AS yolda
+          FROM ecom_siparis s WHERE ${ara}`, p);
+
+      // İade işaretlenenlerden kaçı fiziken döndü? Dönmeyen = para geri
+      // alınmamış, ürün de elde yok demek.
+      const iadeAkibet = await pool.query(`
+        SELECT
+          COUNT(*)::int                                            AS isaretli,
+          COUNT(i.id)::int                                         AS kaydi_var,
+          COUNT(*) FILTER (WHERE i.durum = 'islendi')::int          AS geri_dondu_islendi,
+          COUNT(*) FILTER (WHERE i.durum = 'geldi')::int            AS geldi_islenmedi,
+          COUNT(*) FILTER (WHERE i.durum = 'bekliyor' OR i.id IS NULL)::int AS donmedi
+          FROM ecom_siparis s
+          LEFT JOIN iade_kayit i ON i.kanal = s.kanal AND i.siparis_no = s.siparis_no
+         WHERE ${ara} AND (s.iade OR s.durum IN ('Returned','UnDelivered'))`, p);
+
+      // Teslimat süresi × şehir. En az 3 gönderi olan şehirler — tek
+      // gönderiden ortalama çıkarmak yanıltıcı.
+      const sehirler = await pool.query(`
+        SELECT COALESCE(s.sehir,'Bilinmiyor') AS sehir,
+               COUNT(*)::int AS teslimat,
+               ROUND(AVG(EXTRACT(EPOCH FROM (s.teslim_tarihi - s.kargoya_verildi))/86400)::numeric, 1) AS ort_gun,
+               ROUND(MAX(EXTRACT(EPOCH FROM (s.teslim_tarihi - s.kargoya_verildi))/86400)::numeric, 1) AS en_uzun
+          FROM ecom_siparis s
+         WHERE ${ara} AND s.teslim_tarihi IS NOT NULL AND s.kargoya_verildi IS NOT NULL
+         GROUP BY 1 HAVING COUNT(*) >= 3
+         ORDER BY 3 DESC NULLS LAST LIMIT 25`, p);
+
+      // Müşteri siparişten/teslimden kaç gün sonra iade ediyor?
+      const iadeSuresi = await pool.query(`
+        SELECT COUNT(*)::int AS adet,
+               ROUND(AVG(EXTRACT(EPOCH FROM (s.iade_tarihi - s.tarih))/86400)::numeric, 1)          AS siparisten_ort,
+               ROUND(AVG(EXTRACT(EPOCH FROM (s.iade_tarihi - s.teslim_tarihi))/86400)::numeric, 1)  AS teslimden_ort
+          FROM ecom_siparis s
+         WHERE ${ara} AND s.iade_tarihi IS NOT NULL`, p);
+
+      // Teslim edilemeyip geri dönenler ne kadar sürede döndü?
+      const donusSuresi = await pool.query(`
+        SELECT COUNT(*)::int AS adet,
+               ROUND(AVG(EXTRACT(EPOCH FROM (s.iade_tarihi - s.kargoya_verildi))/86400)::numeric, 1) AS ort_gun
+          FROM ecom_siparis s
+         WHERE ${ara} AND s.durum IN ('UnDelivered','Returned')
+           AND s.iade_tarihi IS NOT NULL AND s.kargoya_verildi IS NOT NULL`, p);
+
+      // Takılan gönderiler: 4+ gündür hareket yok ve hâlâ teslim edilmedi.
+      // Tarih aralığından bağımsız — şu an müdahale gerektirenler.
+      const takilan = await pool.query(`
+        SELECT s.kanal, s.siparis_no, s.musteri_ad, s.sehir, s.kargo_firma, s.kargo_takip,
+               s.son_hareket_durum,
+               s.son_hareket::text AS son_hareket,
+               ROUND(EXTRACT(EPOCH FROM (NOW() - s.son_hareket))/86400) AS hareketsiz_gun
+          FROM ecom_siparis s
+         WHERE s.teslim_tarihi IS NULL AND NOT s.iptal
+           AND s.son_hareket IS NOT NULL
+           AND s.son_hareket < NOW() - INTERVAL '4 days'
+           AND s.durum NOT IN ('Returned','Cancelled','UnSupplied')
+         ORDER BY s.son_hareket ASC LIMIT 50`);
+
+      // Taşıyıcı × hasar: %39'luk hasarın kaynağı hangi taşıyıcı?
+      const tasiyici = await pool.query(`
+        SELECT COALESCE(i.kargo_firma,'Bilinmiyor') AS kargo_firma,
+               COUNT(DISTINCT i.id)::int                      AS iade,
+               COALESCE(SUM(k.kutu_saglam),0)::int            AS saglam,
+               COALESCE(SUM(k.kutu_hasarli),0)::int           AS hasarli
+          FROM iade_kayit i JOIN iade_kalem k ON k.iade_id = i.id
+         WHERE i.durum = 'islendi'
+         GROUP BY 1 ORDER BY 4 DESC`);
+
+      // İade sebebi: 'teslim_edilemedi' adres/kargo sorunu demek, düzeltilebilir.
+      const sebepler = await pool.query(`
+        SELECT sebep, COUNT(*)::int AS adet FROM iade_kayit GROUP BY 1 ORDER BY 2 DESC`);
+
+      res.json({
+        from, to,
+        ozet: ozet.rows[0],
+        iadeAkibet: iadeAkibet.rows[0],
+        sehirler: sehirler.rows,
+        iadeSuresi: iadeSuresi.rows[0],
+        donusSuresi: donusSuresi.rows[0],
+        takilan: takilan.rows,
+        tasiyici: tasiyici.rows.map(t => ({
+          ...t,
+          hasar_orani: (t.saglam + t.hasarli) ? +(100 * t.hasarli / (t.saglam + t.hasarli)).toFixed(1) : 0,
+        })),
+        sebepler: sebepler.rows,
+      });
+    } catch (e) {
+      console.error('kargo-rapor:', e.message);
       res.status(500).json({ error: e.message });
     }
   });
