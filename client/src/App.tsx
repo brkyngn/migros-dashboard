@@ -22,6 +22,7 @@ import EcomSales from './pages/EcomSales';
 import EcomChannels from './pages/EcomChannels';
 import GeneralDashboard from './pages/GeneralDashboard';
 import KargoOperasyonlari from './pages/KargoOperasyonlari';
+import KargoRaporlari from './pages/KargoRaporlari';
 import Giris from './pages/Giris';
 import { fetchMod, fetchOturum, cikis } from './api/auth';
 import type { ServisModu } from './api/auth';
@@ -119,6 +120,7 @@ export default function App() {
           {page === 'ecom-shopify'     && <EcomSales key="shopify"  kanal="shopify"  baslik="KittyCady.com" renk="#1A3A5C" />}
           {page === 'ecom-kanallar'    && <EcomChannels />}
           {page === 'ecom-kargo'       && <KargoOperasyonlari />}
+          {page === 'ecom-kargo-rapor' && <KargoRaporlari />}
           {page === 'expenses'         && <Expenses />}
           {page === 'banka'            && <Banka />}
           {page === 'cari'             && <Cari />}

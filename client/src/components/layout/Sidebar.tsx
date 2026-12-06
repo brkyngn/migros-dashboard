@@ -33,6 +33,7 @@ const NAV_GROUPS: NavGroup[] = [
       { id: 'ecom-shopify',  icon: '🐱', label: 'KittyCady.com' },
       { id: 'ecom-kanallar', icon: '⚖️', label: 'Kanal Karşılaştırma' },
       { id: 'ecom-kargo',    icon: '🚚', label: 'Kargo Operasyonları' },
+      { id: 'ecom-kargo-rapor', icon: '📋', label: 'Kargo Raporları' },
     ],
   },
   {

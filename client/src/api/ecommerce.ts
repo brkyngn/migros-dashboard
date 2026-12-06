@@ -209,3 +209,24 @@ export async function ecomCek(kanal: EcomKanal, gun: number) {
   if (!res.ok) throw new Error(veri.error || 'Çekme başarısız');
   return veri as Record<string, unknown>;
 }
+
+// ---- Kargo raporları ----------------------------------------------------
+
+export interface KargoRapor {
+  from: string; to: string;
+  ozet: { siparis: number; teslim_edildi: number; iptal: number;
+          teslim_edilemedi: number; iade_isaretli: number; yolda: number };
+  iadeAkibet: { isaretli: number; kaydi_var: number; geri_dondu_islendi: number;
+                geldi_islenmedi: number; donmedi: number };
+  sehirler: { sehir: string; teslimat: number; ort_gun: string | null; en_uzun: string | null }[];
+  iadeSuresi: { adet: number; siparisten_ort: string | null; teslimden_ort: string | null };
+  donusSuresi: { adet: number; ort_gun: string | null };
+  takilan: { kanal: string; siparis_no: string; musteri_ad: string | null; sehir: string | null;
+             kargo_firma: string | null; kargo_takip: string | null;
+             son_hareket_durum: string | null; son_hareket: string; hareketsiz_gun: string }[];
+  tasiyici: { kargo_firma: string; iade: number; saglam: number; hasarli: number; hasar_orani: number }[];
+  sebepler: { sebep: string; adet: number }[];
+}
+
+export const fetchKargoRapor = (from: string, to: string) =>
+  fetch(`/api/kargo-rapor?${q({ from, to })}`).then(r => json<KargoRapor>(r));

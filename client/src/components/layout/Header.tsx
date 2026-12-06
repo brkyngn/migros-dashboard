@@ -16,6 +16,7 @@ const TITLES: Record<string, string> = {
   'ecom-shopify': 'KittyCady.com Satışları',
   'ecom-kanallar': 'Kanal Karşılaştırma',
   'ecom-kargo': 'Kargo Operasyonları · İadeler',
+  'ecom-kargo-rapor': 'Kargo Raporları',
   expenses: 'Giderler',
   banka: 'Banka',
   cari: 'Cari Hesaplar',
