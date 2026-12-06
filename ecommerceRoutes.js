@@ -165,6 +165,43 @@ async function initializeEcomTables(pool) {
   // ayrı tutuyoruz: eksik koli ne sağlam ne hasarlı, hiç gelmemiş demek.
   await pool.query(`ALTER TABLE iade_kalem ADD COLUMN IF NOT EXISTS gelen_koli INT`);
 
+  // Trendyol İADE TALEPLERİ (/claims). Sipariş paket durumundan AYRI bir
+  // gerçeklik: müşteri teslim aldıktan sonra iade açtığında paketin durumu
+  // 'Delivered' kalıyor, iade yalnızca burada görünüyor. Üstelik buradaki
+  // kargo takip no İADE gönderisine ait — Nestro'nun eline gelen etiket bu.
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS ecom_iade_talebi (
+      talep_id      TEXT PRIMARY KEY,
+      kanal         TEXT NOT NULL DEFAULT 'trendyol',
+      siparis_no    TEXT,
+      talep_tarihi  TIMESTAMPTZ,
+      kargo_firma   TEXT,
+      kargo_takip   TEXT,
+      kargo_link    TEXT,
+      musteri_ad    TEXT,
+      sebep_kod     TEXT,
+      cozuldu       BOOLEAN,
+      kabul_edildi  BOOLEAN,
+      guncellendi   TIMESTAMPTZ DEFAULT NOW()
+    );
+  `);
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS ecom_iade_talebi_kalem (
+      id        SERIAL PRIMARY KEY,
+      talep_id  TEXT REFERENCES ecom_iade_talebi(talep_id) ON DELETE CASCADE,
+      sku       TEXT,
+      urun_adi  TEXT,
+      adet      INT DEFAULT 0,
+      UNIQUE (talep_id, sku)
+    );
+  `);
+  await pool.query(`CREATE INDEX IF NOT EXISTS ix_talep_takip ON ecom_iade_talebi (kargo_takip)`);
+  await pool.query(`CREATE INDEX IF NOT EXISTS ix_talep_siparis ON ecom_iade_talebi (siparis_no)`);
+
+  for (const k of ['talep_id', 'kaynak', 'sebep_kod', 'giden_takip']) {
+    await pool.query(`ALTER TABLE iade_kayit ADD COLUMN IF NOT EXISTS ${k} TEXT`);
+  }
+
   await pool.query(`CREATE INDEX IF NOT EXISTS ix_iade_durum  ON iade_kayit (durum, olusturuldu DESC)`);
   await pool.query(`CREATE INDEX IF NOT EXISTS ix_iade_takip  ON iade_kayit (kargo_takip)`);
   await pool.query(`CREATE INDEX IF NOT EXISTS ix_iade_kalem  ON iade_kalem (iade_id)`);
@@ -379,6 +416,85 @@ async function trendyolCek(pool, baslangic, bitis) {
   return toplam;
 }
 
+// Trendyol iade talepleri (/claims).
+// Tarih parametreleri (claimCreationStartDate/EndDate) API tarafından YOK
+// SAYILIYOR — denendi, filtre dışı kayıt döndü. Bu yüzden hepsi çekilip
+// tarihe göre burada süzülüyor. Hacim küçükken sorun değil.
+async function trendyolTalepCek(pool, baslangic) {
+  const KEY = process.env.TRENDYOL_API_KEY;
+  const SECRET = process.env.TRENDYOL_API_SECRET;
+  const SELLER = process.env.TRENDYOL_SELLER_ID;
+  if (!KEY || !SECRET || !SELLER) throw new Error('Trendyol kimlik bilgileri tanımlı değil');
+
+  const basliklar = {
+    Authorization: `Basic ${Buffer.from(`${KEY}:${SECRET}`).toString('base64')}`,
+    'User-Agent': `${SELLER} - SelfIntegration`,
+    'Content-Type': 'application/json',
+  };
+
+  let sayfa = 0, toplamSayfa = 1, yazilan = 0;
+  while (sayfa < toplamSayfa && sayfa < 100) {
+    const url = `https://apigw.trendyol.com/integration/order/sellers/${SELLER}/claims`
+      + `?page=${sayfa}&size=200`;
+    const cevap = await fetch(url, { headers: basliklar, signal: AbortSignal.timeout(90_000) });
+    if (!cevap.ok) throw new Error(`Trendyol claims ${cevap.status}: ${(await cevap.text()).slice(0, 200)}`);
+    const veri = await cevap.json();
+    toplamSayfa = veri.totalPages || 1;
+
+    for (const t of veri.content || []) {
+      const tarih = sayi(t.claimDate);
+      if (baslangic && tarih && tarih < baslangic.getTime()) continue;
+
+      // Sebep ve çözüm bilgisi kalem seviyesinde; talebin geneli için
+      // ilk kalemi temsilci alıyoruz (pratikte hepsi aynı sebep oluyor).
+      const ilkKalem = (t.items || []).flatMap(i => i.claimItems || [])[0];
+
+      await pool.query(`
+        INSERT INTO ecom_iade_talebi
+          (talep_id, kanal, siparis_no, talep_tarihi, kargo_firma, kargo_takip,
+           kargo_link, musteri_ad, sebep_kod, cozuldu, kabul_edildi, guncellendi)
+        VALUES ($1,'trendyol',$2,$3,$4,$5,$6,$7,$8,$9,$10,NOW())
+        ON CONFLICT (talep_id) DO UPDATE SET
+          talep_tarihi=EXCLUDED.talep_tarihi, kargo_firma=EXCLUDED.kargo_firma,
+          kargo_takip=COALESCE(EXCLUDED.kargo_takip, ecom_iade_talebi.kargo_takip),
+          kargo_link=COALESCE(EXCLUDED.kargo_link, ecom_iade_talebi.kargo_link),
+          musteri_ad=COALESCE(EXCLUDED.musteri_ad, ecom_iade_talebi.musteri_ad),
+          sebep_kod=EXCLUDED.sebep_kod, cozuldu=EXCLUDED.cozuldu,
+          kabul_edildi=EXCLUDED.kabul_edildi, guncellendi=NOW()`,
+        [String(t.claimId || t.id), String(t.orderNumber || ''),
+         tarih ? new Date(tarih) : null,
+         t.cargoProviderName || null,
+         t.cargoTrackingNumber != null ? String(t.cargoTrackingNumber) : null,
+         t.cargoTrackingLink || null,
+         [t.customerFirstName, t.customerLastName].filter(Boolean).join(' ').trim() || null,
+         ilkKalem?.customerClaimItemReason?.code || null,
+         ilkKalem?.resolved ?? null,
+         ilkKalem?.acceptedBySeller ?? null]);
+
+      // Kalemler: her claimItem bir adet demek.
+      const talepId = String(t.claimId || t.id);
+      await pool.query('DELETE FROM ecom_iade_talebi_kalem WHERE talep_id=$1', [talepId]);
+      const sayac = new Map();
+      for (const i of t.items || []) {
+        const sku = i.orderLine?.merchantSku || i.orderLine?.barcode;
+        if (!sku) continue;
+        const o = sayac.get(sku) || { ad: i.orderLine?.productName || null, adet: 0 };
+        o.adet += (i.claimItems || []).length || 1;
+        sayac.set(sku, o);
+      }
+      for (const [sku, o] of sayac) {
+        await pool.query(
+          `INSERT INTO ecom_iade_talebi_kalem (talep_id, sku, urun_adi, adet)
+           VALUES ($1,$2,$3,$4) ON CONFLICT (talep_id, sku) DO UPDATE SET adet=EXCLUDED.adet`,
+          [talepId, sku, o.ad, o.adet]);
+      }
+      yazilan++;
+    }
+    sayfa++;
+  }
+  return yazilan;
+}
+
 // ---------------------------------------------------------------- Shopify
 
 // Shopify API sürümleri yalnızca 12 ay destekleniyor; eski sürüm 400/410 döner.
@@ -563,12 +679,19 @@ async function shopifyCek(pool, baslangic, bitis) {
 async function ecomCek(pool, kanal, gunSayisi = 30) {
   const bitis = new Date();
   const baslangic = new Date(bitis.getTime() - gunSayisi * 24 * 60 * 60 * 1000);
-  if (kanal === 'trendyol') return { trendyol: await trendyolCek(pool, baslangic, bitis) };
+  if (kanal === 'trendyol') {
+    return {
+      trendyol: await trendyolCek(pool, baslangic, bitis),
+      talep: await trendyolTalepCek(pool, baslangic),
+    };
+  }
   if (kanal === 'shopify')  return { shopify:  await shopifyCek(pool, baslangic, bitis) };
   const sonuc = {};
   // Biri patlarsa diğeri yine yazılsın.
-  try { sonuc.trendyol = await trendyolCek(pool, baslangic, bitis); }
-  catch (e) { sonuc.trendyolHata = e.message; }
+  try {
+    sonuc.trendyol = await trendyolCek(pool, baslangic, bitis);
+    sonuc.talep = await trendyolTalepCek(pool, baslangic);
+  } catch (e) { sonuc.trendyolHata = e.message; }
   try { sonuc.shopify = await shopifyCek(pool, baslangic, bitis); }
   catch (e) { sonuc.shopifyHata = e.message; }
   return sonuc;
@@ -1038,6 +1161,63 @@ async function iadeOlustur(pool, siparisId, sebep, olusturan) {
 
 // Pazaryerinin iade/teslim edilemedi dediği siparişler için kayıt aç.
 // Ajan her sabah çağırıyor; panelde de düğmesi var.
+// İade talebinden kayıt aç. ASIL kaynak bu: müşteri teslim aldıktan sonra
+// iade açtığında paketin durumu 'Delivered' kalıyor, paket durumuna bakan
+// tarama bu iadeleri hiç görmüyordu.
+async function talepIadeOlustur(pool, t) {
+  // Nestro'nun eline gelen etikette İADE kargosunun numarası var; giden
+  // kargonunki değil. Arama bunun üzerinden çalışmalı.
+  const sip = await pool.query(
+    'SELECT id, kargo_takip, tarih FROM ecom_siparis WHERE kanal=$1 AND siparis_no=$2',
+    ['trendyol', t.siparis_no]);
+  const o = sip.rows[0];
+
+  const r = await pool.query(`
+    INSERT INTO iade_kayit
+      (siparis_id, kanal, siparis_no, kargo_firma, kargo_takip, giden_takip,
+       musteri_ad, siparis_tarihi, iade_tarihi, sebep, sebep_kod, talep_id, kaynak, olusturan)
+    VALUES ($1,'trendyol',$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,'talep','sistem')
+    ON CONFLICT (kanal, siparis_no) DO UPDATE SET
+      kargo_firma = COALESCE(EXCLUDED.kargo_firma, iade_kayit.kargo_firma),
+      kargo_takip = COALESCE(EXCLUDED.kargo_takip, iade_kayit.kargo_takip),
+      giden_takip = COALESCE(EXCLUDED.giden_takip, iade_kayit.giden_takip),
+      musteri_ad  = COALESCE(EXCLUDED.musteri_ad,  iade_kayit.musteri_ad),
+      siparis_tarihi = COALESCE(EXCLUDED.siparis_tarihi, iade_kayit.siparis_tarihi),
+      iade_tarihi = COALESCE(EXCLUDED.iade_tarihi, iade_kayit.iade_tarihi),
+      sebep_kod   = COALESCE(EXCLUDED.sebep_kod, iade_kayit.sebep_kod),
+      talep_id    = COALESCE(EXCLUDED.talep_id, iade_kayit.talep_id),
+      kaynak      = 'talep',
+      -- Sebebi talep koduna göre düzeltiyoruz: paket durumundan türetilen
+      -- eski etiketler yanlıştı ('Returned' çoğunlukla teslim edilemedi demek).
+      sebep       = EXCLUDED.sebep
+    RETURNING id, (xmax = 0) AS yeni`,
+    [o?.id || null, t.siparis_no, t.kargo_firma, t.kargo_takip,
+     o?.kargo_takip || null, t.musteri_ad, o?.tarih || null, t.talep_tarihi,
+     t.sebep_kod === 'UNDELIVERED' ? 'teslim_edilemedi' : 'musteri_iadesi',
+     t.sebep_kod]);
+
+  const iadeId = r.rows[0].id;
+  const mevcut = await pool.query('SELECT durum FROM iade_kayit WHERE id=$1', [iadeId]);
+  if (mevcut.rows[0].durum !== 'islendi') {
+    // Kalemler talepten: müşteri siparişin tamamını değil bir kısmını iade
+    // edebiliyor, sipariş kalemlerini kopyalamak yanlış adet verirdi.
+    const k = await pool.query(
+      'SELECT sku, urun_adi, adet FROM ecom_iade_talebi_kalem WHERE talep_id=$1', [t.talep_id]);
+    if (k.rows.length) {
+      await pool.query('DELETE FROM iade_kalem WHERE iade_id=$1', [iadeId]);
+      for (const x of k.rows) {
+        await pool.query(`
+          INSERT INTO iade_kalem (iade_id, sku, urun, koli_adedi, kutu_toplam)
+          VALUES ($1,$2,$3,$4,$5)
+          ON CONFLICT (iade_id, sku) DO UPDATE SET
+            koli_adedi = EXCLUDED.koli_adedi, kutu_toplam = EXCLUDED.kutu_toplam`,
+          [iadeId, x.sku, urunAdi(x.sku), x.adet, x.adet * koliIci(x.sku)]);
+      }
+    }
+  }
+  return { id: iadeId, yeni: r.rows[0].yeni };
+}
+
 async function iadeTara(pool, gun = 60) {
     const aday = await pool.query(`
       SELECT s.id, s.durum, s.kanal
@@ -1063,13 +1243,31 @@ async function iadeTara(pool, gun = 60) {
          AND (i.siparis_tarihi IS NULL OR i.musteri_ad IS NULL
               OR (i.iade_tarihi IS NULL AND s.iade_tarihi IS NOT NULL))`);
 
+    // 1) İADE TALEPLERİ — asıl kaynak. Müşteri teslim aldıktan sonra iade
+    // açtığında paketin durumu 'Delivered' kalıyor; paket durumuna bakan
+    // tarama bu iadeleri hiç görmüyordu.
+    let talepAcilan = 0;
+    const talepler = await pool.query(`
+      SELECT * FROM ecom_iade_talebi
+       WHERE talep_tarihi IS NULL OR talep_tarihi > NOW() - ($1 || ' days')::interval`,
+      [String(gun)]);
+    for (const t of talepler.rows) {
+      if (!t.siparis_no) continue;
+      try {
+        const r = await talepIadeOlustur(pool, t);
+        if (r.yeni) talepAcilan++;
+      } catch (e) { console.error('talep iade:', t.talep_id, e.message); }
+    }
+
+    // 2) Paket durumundan: talebi olmayan, teslim edilemeyip geri dönenler
     let acilan = 0;
     for (const a of aday.rows) {
       const sebep = a.durum === 'UnDelivered' ? 'teslim_edilemedi' : 'musteri_iadesi';
       const r = await iadeOlustur(pool, a.id, sebep, 'sistem');
       if (r.yeni) acilan++;
     }
-  return { incelenen: aday.rowCount, acilan };
+  return { incelenen: aday.rowCount, acilan: acilan + talepAcilan,
+           talepten: talepAcilan, paketten: acilan, talep: talepler.rowCount };
 }
 
 function iadeRoutes(pool) {
