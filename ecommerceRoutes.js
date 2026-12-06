@@ -1194,7 +1194,7 @@ async function talepIadeOlustur(pool, t) {
     [o?.id || null, t.siparis_no, t.kargo_firma, t.kargo_takip,
      o?.kargo_takip || null, t.musteri_ad, o?.tarih || null, t.talep_tarihi,
      t.sebep_kod === 'UNDELIVERED' ? 'teslim_edilemedi' : 'musteri_iadesi',
-     t.sebep_kod]);
+     t.sebep_kod, t.talep_id]);
 
   const iadeId = r.rows[0].id;
   const mevcut = await pool.query('SELECT durum FROM iade_kayit WHERE id=$1', [iadeId]);
