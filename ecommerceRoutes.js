@@ -1202,9 +1202,17 @@ async function talepIadeOlustur(pool, t) {
   // Nestro'nun eline gelen etikette İADE kargosunun numarası var; giden
   // kargonunki değil. Arama bunun üzerinden çalışmalı.
   const sip = await pool.query(
-    'SELECT id, kargo_takip, tarih FROM ecom_siparis WHERE kanal=$1 AND siparis_no=$2',
+    `SELECT id, kargo_takip, tarih, kargoya_verildi
+       FROM ecom_siparis WHERE kanal=$1 AND siparis_no=$2`,
     ['trendyol', t.siparis_no]);
   const o = sip.rows[0];
+
+  // OPERASYONSUZ İADE: müşteri kargo çıkmadan vazgeçmişse ortada fiziksel
+  // bir paket yok. Nestro'nun eline hiç gelmeyecek, "gelmedi" raporunda da
+  // kayıp gibi durmamalı. Yalnızca kargoya çıkmış sipariş takip edilir.
+  if (!o || !o.kargoya_verildi) {
+    return { id: null, yeni: false, atlandi: o ? 'kargoya_cikmamis' : 'siparis_yok' };
+  }
 
   const r = await pool.query(`
     INSERT INTO iade_kayit
@@ -1285,6 +1293,7 @@ async function iadeTara(pool, gun = 60) {
     // açtığında paketin durumu 'Delivered' kalıyor; paket durumuna bakan
     // tarama bu iadeleri hiç görmüyordu.
     let talepAcilan = 0;
+    const atlanan = {};
     const talepler = await pool.query(`
       SELECT * FROM ecom_iade_talebi
        WHERE talep_tarihi IS NULL OR talep_tarihi > NOW() - ($1 || ' days')::interval`,
@@ -1293,9 +1302,19 @@ async function iadeTara(pool, gun = 60) {
       if (!t.siparis_no) continue;
       try {
         const r = await talepIadeOlustur(pool, t);
-        if (r.yeni) talepAcilan++;
+        if (r.atlandi) atlanan[r.atlandi] = (atlanan[r.atlandi] || 0) + 1;
+        else if (r.yeni) talepAcilan++;
       } catch (e) { console.error('talep iade:', t.talep_id, e.message); }
     }
+
+    // Daha önce açılmış ama kargoya hiç çıkmamış kayıtları temizle.
+    // İşlenmişlere dokunmuyoruz: fiziken geldiyse zaten kargoya çıkmıştır,
+    // veri eksikse bile operatörün yaptığı işi silmek yanlış olur.
+    const temizlik = await pool.query(`
+      DELETE FROM iade_kayit i
+       USING ecom_siparis s
+       WHERE s.kanal = i.kanal AND s.siparis_no = i.siparis_no
+         AND i.durum = 'bekliyor' AND s.kargoya_verildi IS NULL`);
 
     // 2) Paket durumundan: talebi olmayan, teslim edilemeyip geri dönenler
     let acilan = 0;
@@ -1305,7 +1324,8 @@ async function iadeTara(pool, gun = 60) {
       if (r.yeni) acilan++;
     }
   return { incelenen: aday.rowCount, acilan: acilan + talepAcilan,
-           talepten: talepAcilan, paketten: acilan, talep: talepler.rowCount };
+           talepten: talepAcilan, paketten: acilan, talep: talepler.rowCount,
+           atlanan, temizlenen: temizlik.rowCount };
 }
 
 function iadeRoutes(pool) {
