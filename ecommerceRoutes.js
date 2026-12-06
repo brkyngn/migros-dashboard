@@ -155,6 +155,10 @@ async function initializeEcomTables(pool) {
      WHERE s.kanal = i.kanal AND s.siparis_no = i.siparis_no
        AND (i.siparis_tarihi IS NULL OR (i.iade_tarihi IS NULL AND s.iade_tarihi IS NOT NULL))`);
 
+  // Sipariş 3 koli olabilir ama 2'si gelmiş olabilir. Gelen koli sayısını
+  // ayrı tutuyoruz: eksik koli ne sağlam ne hasarlı, hiç gelmemiş demek.
+  await pool.query(`ALTER TABLE iade_kalem ADD COLUMN IF NOT EXISTS gelen_koli INT`);
+
   await pool.query(`CREATE INDEX IF NOT EXISTS ix_iade_durum  ON iade_kayit (durum, olusturuldu DESC)`);
   await pool.query(`CREATE INDEX IF NOT EXISTS ix_iade_takip  ON iade_kayit (kargo_takip)`);
   await pool.query(`CREATE INDEX IF NOT EXISTS ix_iade_kalem  ON iade_kalem (iade_id)`);
@@ -537,7 +541,8 @@ const KIRILIM = { gun: 'day', hafta: 'week', ay: 'month' };
 // ADET TUZAĞI: Migros tekli 5 L satıyor, e-ticarette 4'lü koli satılıyor.
 // Ham adetleri toplamak "3 koli = 3 adet" demek olurdu; hepsini 5 L kutu
 // eşdeğerine çeviriyoruz.
-const KOLI_ICI = { 'KC-AC-5L-4': 4, 'KC-MB-5L-4': 4 };
+const KOLI_ICI_ADET = 4;
+const KOLI_ICI = { 'KC-AC-5L-4': KOLI_ICI_ADET, 'KC-MB-5L-4': KOLI_ICI_ADET };
 const SKU_AD = {
   '41075315': 'Active Carbon', 'KC-AC-5L-4': 'Active Carbon',
   '41075312': 'Marseille Breeze', 'KC-MB-5L-4': 'Marseille Breeze',
@@ -971,7 +976,7 @@ function iadeRoutes(pool) {
                COALESCE(json_agg(json_build_object(
                  'sku', k.sku, 'urun', k.urun, 'koli_adedi', k.koli_adedi,
                  'kutu_toplam', k.kutu_toplam, 'kutu_saglam', k.kutu_saglam,
-                 'kutu_hasarli', k.kutu_hasarli
+                 'kutu_hasarli', k.kutu_hasarli, 'gelen_koli', k.gelen_koli
                )) FILTER (WHERE k.id IS NOT NULL), '[]') AS kalemler
           FROM iade_kayit i
           LEFT JOIN iade_kalem k ON k.iade_id = i.id
@@ -1073,15 +1078,23 @@ function iadeRoutes(pool) {
 
       for (const g of girilen) {
         const mevcut = await pool.query(
-          'SELECT kutu_toplam FROM iade_kalem WHERE iade_id=$1 AND sku=$2', [id, g.sku]);
+          'SELECT koli_adedi, kutu_toplam FROM iade_kalem WHERE iade_id=$1 AND sku=$2', [id, g.sku]);
         if (!mevcut.rows.length) continue;
-        const toplam = mevcut.rows[0].kutu_toplam;
-        // Hasarlı sayısı toplamı aşamaz; aşarsa sağlam negatife düşer ve
-        // havuz bozulur.
-        const hasarli = Math.min(Math.max(parseInt(g.kutu_hasarli, 10) || 0, 0), toplam);
+        const beklenenKoli = mevcut.rows[0].koli_adedi || 0;
+
+        // Gelen koli belirtilmemişse hepsi geldi varsayılıyor (tek kolili
+        // siparişlerde soru sorulmuyor).
+        const gelenKoli = Math.min(
+          Math.max(parseInt(g.gelen_koli, 10) || beklenenKoli, 0), beklenenKoli);
+        const gelenKutu = gelenKoli * KOLI_ICI_ADET;
+
+        // Hasarlı sayısı GELEN kutuyu aşamaz; aşarsa sağlam negatife düşer
+        // ve havuz bozulur.
+        const hasarli = Math.min(Math.max(parseInt(g.kutu_hasarli, 10) || 0, 0), gelenKutu);
         await pool.query(
-          `UPDATE iade_kalem SET kutu_hasarli=$3, kutu_saglam=$4 WHERE iade_id=$1 AND sku=$2`,
-          [id, g.sku, hasarli, toplam - hasarli]);
+          `UPDATE iade_kalem SET gelen_koli=$3, kutu_hasarli=$4, kutu_saglam=$5
+            WHERE iade_id=$1 AND sku=$2`,
+          [id, g.sku, gelenKoli, hasarli, gelenKutu - hasarli]);
       }
 
       const r = await pool.query(`
@@ -1099,6 +1112,26 @@ function iadeRoutes(pool) {
     }
   });
 
+  // İşlenmiş kaydı geri al: hatalı hasar girişi düzeltilebilmeli.
+  // Kutu sayımları sıfırlanıyor, yoksa havuzda hayalet kutular kalır.
+  router.post('/iade/:id/islem-iptal', async (req, res) => {
+    const id = req.params.id;
+    try {
+      const r = await pool.query(`
+        UPDATE iade_kayit SET durum='bekliyor', geldi_at=NULL, islendi_at=NULL, isleyen=NULL
+         WHERE id=$1 AND durum='islendi' RETURNING id, durum`, [id]);
+      if (!r.rows.length) {
+        return res.status(409).json({ error: 'Yalnızca işlenmiş kayıt iptal edilebilir' });
+      }
+      await pool.query(
+        `UPDATE iade_kalem SET kutu_saglam=0, kutu_hasarli=0, gelen_koli=NULL WHERE iade_id=$1`, [id]);
+      res.json(r.rows[0]);
+    } catch (e) {
+      console.error('iade/islem-iptal:', e.message);
+      res.status(500).json({ error: e.message });
+    }
+  });
+
   router.get('/iade/liste', async (req, res) => {
     try {
       const durum = req.query.durum;
@@ -1108,7 +1141,7 @@ function iadeRoutes(pool) {
                COALESCE(json_agg(json_build_object(
                  'sku', k.sku, 'urun', k.urun, 'koli_adedi', k.koli_adedi,
                  'kutu_toplam', k.kutu_toplam, 'kutu_saglam', k.kutu_saglam,
-                 'kutu_hasarli', k.kutu_hasarli
+                 'kutu_hasarli', k.kutu_hasarli, 'gelen_koli', k.gelen_koli
                )) FILTER (WHERE k.id IS NOT NULL), '[]') AS kalemler
           FROM iade_kayit i
           LEFT JOIN iade_kalem k ON k.iade_id = i.id
@@ -1134,7 +1167,10 @@ function iadeRoutes(pool) {
         SELECT k.sku, MAX(k.urun) AS urun,
                COALESCE(SUM(k.kutu_saglam),0)::int  AS saglam_kutu,
                COALESCE(SUM(k.kutu_hasarli),0)::int AS hasarli_kutu,
-               COALESCE(SUM(k.kutu_toplam),0)::int  AS toplam_kutu
+               -- Hasar oranı GELEN kutu üzerinden: hiç gelmemiş koliyi
+               -- "hasarsız" saymak oranı yapay olarak düşürürdü.
+               COALESCE(SUM(k.kutu_saglam + k.kutu_hasarli),0)::int AS toplam_kutu,
+               COALESCE(SUM(k.koli_adedi * 4 - (k.kutu_saglam + k.kutu_hasarli)),0)::int AS eksik_kutu
           FROM iade_kalem k
           JOIN iade_kayit i ON i.id = k.iade_id
          WHERE i.durum = 'islendi'
