@@ -245,18 +245,19 @@ export default function KargoRaporlari() {
             </Bolum>
           </div>
 
-          {/* Taşıyıcı × hasar */}
-          <Bolum baslik="Taşıyıcı Bazında Hasar"
-                 aciklama="Yalnızca işlenmiş iadeler. Hasar oranı gelen kutu üzerinden.">
+          {/* İADE taşıyıcısı: paketi kim geri getiriyor */}
+          <Bolum baslik="İade Taşıyıcısı"
+                 aciklama="Paketi geri getiren firma. Hasar yalnızca işlenmiş iadelerden hesaplanır.">
             {veri.tasiyici.length === 0 ? (
-              <div className="p-4 text-xs text-gray-400">Henüz işlenmiş iade yok.</div>
+              <div className="p-4 text-xs text-gray-400">Henüz iade kaydı yok.</div>
             ) : (
               <div className="overflow-x-auto">
                 <table className="w-full text-sm">
                   <thead><tr className="bg-gray-50 text-xs text-gray-500 uppercase tracking-wide">
                     <th className="px-4 py-2 text-left">Taşıyıcı</th>
                     <th className="px-4 py-2 text-right">İade</th>
-                    <th className="px-4 py-2 text-right">Sağlam</th>
+                    <th className="px-4 py-2 text-right">Bekliyor</th>
+                    <th className="px-4 py-2 text-right">İşlendi</th>
                     <th className="px-4 py-2 text-right">Hasarlı</th>
                     <th className="px-4 py-2 text-right">Hasar</th>
                   </tr></thead>
@@ -264,12 +265,50 @@ export default function KargoRaporlari() {
                     {veri.tasiyici.map(t => (
                       <tr key={t.kargo_firma} className="border-t border-gray-100">
                         <td className="px-4 py-2.5">{t.kargo_firma}</td>
-                        <td className="px-4 py-2.5 text-right">{formatNum(t.iade)}</td>
-                        <td className="px-4 py-2.5 text-right text-green-700">{formatNum(t.saglam)}</td>
+                        <td className="px-4 py-2.5 text-right font-medium">{formatNum(t.iade)}</td>
+                        <td className="px-4 py-2.5 text-right text-amber-600">{formatNum(t.bekliyor)}</td>
+                        <td className="px-4 py-2.5 text-right text-gray-500">{formatNum(t.islendi)}</td>
                         <td className="px-4 py-2.5 text-right text-red-600">{formatNum(t.hasarli)}</td>
                         <td className="px-4 py-2.5 text-right font-semibold">
-                          <span className={t.hasar_orani >= 25 ? 'text-red-600' : 'text-gray-700'}>
-                            %{t.hasar_orani.toLocaleString('tr-TR')}
+                          {t.islendi === 0
+                            ? <span className="text-gray-300">—</span>
+                            : <span className={t.hasar_orani >= 25 ? 'text-red-600' : 'text-gray-700'}>
+                                %{t.hasar_orani.toLocaleString('tr-TR')}
+                              </span>}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </Bolum>
+
+          {/* GÖNDERİ taşıyıcısı: hangisiyle gönderince daha çok iade geliyor */}
+          <Bolum baslik="Gönderi Taşıyıcısı · İade Oranı"
+                 aciklama="Kargoya çıkmış gönderiler üzerinden. En az 5 gönderisi olan taşıyıcılar.">
+            {veri.gonderiTasiyici.length === 0 ? (
+              <div className="p-4 text-xs text-gray-400">Yeterli gönderi verisi yok.</div>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full text-sm">
+                  <thead><tr className="bg-gray-50 text-xs text-gray-500 uppercase tracking-wide">
+                    <th className="px-4 py-2 text-left">Taşıyıcı</th>
+                    <th className="px-4 py-2 text-right">Gönderi</th>
+                    <th className="px-4 py-2 text-right">Teslim</th>
+                    <th className="px-4 py-2 text-right">İade</th>
+                    <th className="px-4 py-2 text-right">İade oranı</th>
+                  </tr></thead>
+                  <tbody>
+                    {veri.gonderiTasiyici.map(t => (
+                      <tr key={t.kargo_firma} className="border-t border-gray-100">
+                        <td className="px-4 py-2.5">{t.kargo_firma}</td>
+                        <td className="px-4 py-2.5 text-right">{formatNum(t.gonderi)}</td>
+                        <td className="px-4 py-2.5 text-right text-green-700">{formatNum(t.teslim)}</td>
+                        <td className="px-4 py-2.5 text-right text-red-600">{formatNum(t.iade)}</td>
+                        <td className="px-4 py-2.5 text-right font-semibold">
+                          <span className={t.iade_orani >= 5 ? 'text-red-600' : 'text-gray-700'}>
+                            %{t.iade_orani.toLocaleString('tr-TR')}
                           </span>
                         </td>
                       </tr>

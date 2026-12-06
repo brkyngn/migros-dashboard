@@ -1038,15 +1038,33 @@ function ecommerceRoutes(pool) {
            AND s.durum NOT IN ('Returned','Cancelled','UnSupplied')
          ORDER BY s.son_hareket ASC LIMIT 50`);
 
-      // Taşıyıcı × hasar: %39'luk hasarın kaynağı hangi taşıyıcı?
+      // İADE taşıyıcısı: paketi kim geri getiriyor, hangi durumda, ne kadar
+      // hasarlı. Hasar yalnızca işlenmişlerden sayılabilir ama iade adedi
+      // tüm durumları kapsıyor — bekleyenleri dışarıda bırakmak taşıyıcının
+      // yükünü olduğundan küçük gösterirdi.
       const tasiyici = await pool.query(`
         SELECT COALESCE(i.kargo_firma,'Bilinmiyor') AS kargo_firma,
-               COUNT(DISTINCT i.id)::int                      AS iade,
-               COALESCE(SUM(k.kutu_saglam),0)::int            AS saglam,
-               COALESCE(SUM(k.kutu_hasarli),0)::int           AS hasarli
-          FROM iade_kayit i JOIN iade_kalem k ON k.iade_id = i.id
-         WHERE i.durum = 'islendi'
-         GROUP BY 1 ORDER BY 4 DESC`);
+               COUNT(DISTINCT i.id)::int                                        AS iade,
+               COUNT(DISTINCT i.id) FILTER (WHERE i.durum='bekliyor')::int      AS bekliyor,
+               COUNT(DISTINCT i.id) FILTER (WHERE i.durum='geldi')::int         AS geldi,
+               COUNT(DISTINCT i.id) FILTER (WHERE i.durum='islendi')::int       AS islendi,
+               COALESCE(SUM(k.kutu_saglam),0)::int                              AS saglam,
+               COALESCE(SUM(k.kutu_hasarli),0)::int                             AS hasarli
+          FROM iade_kayit i LEFT JOIN iade_kalem k ON k.iade_id = i.id
+         GROUP BY 1 ORDER BY 2 DESC`);
+
+      // GÖNDERİ taşıyıcısı × iade oranı: hangi taşıyıcıyla gönderdiğimizde
+      // daha çok iade geliyor. Yalnızca kargoya çıkmış gönderiler payda.
+      const gonderiTasiyici = await pool.query(`
+        SELECT COALESCE(s.kargo_firma,'Bilinmiyor') AS kargo_firma,
+               COUNT(*)::int                                   AS gonderi,
+               COUNT(i.id)::int                                AS iade,
+               COUNT(*) FILTER (WHERE s.teslim_tarihi IS NOT NULL)::int AS teslim
+          FROM ecom_siparis s
+          LEFT JOIN iade_kayit i ON i.kanal = s.kanal AND i.siparis_no = s.siparis_no
+         WHERE ${ara} AND s.kargoya_verildi IS NOT NULL AND NOT s.iptal
+         GROUP BY 1 HAVING COUNT(*) >= 5
+         ORDER BY 2 DESC`, p);
 
       // İade sebebi: 'teslim_edilemedi' adres/kargo sorunu demek, düzeltilebilir.
       const sebepler = await pool.query(`
@@ -1076,6 +1094,10 @@ function ecommerceRoutes(pool) {
         tasiyici: tasiyici.rows.map(t => ({
           ...t,
           hasar_orani: (t.saglam + t.hasarli) ? +(100 * t.hasarli / (t.saglam + t.hasarli)).toFixed(1) : 0,
+        })),
+        gonderiTasiyici: gonderiTasiyici.rows.map(t => ({
+          ...t,
+          iade_orani: t.gonderi ? +(100 * t.iade / t.gonderi).toFixed(1) : 0,
         })),
         sebepler: sebepler.rows,
         sebepKodlari: sebepKodlari.rows,

@@ -227,7 +227,10 @@ export interface KargoRapor {
   takilan: { kanal: string; siparis_no: string; musteri_ad: string | null; sehir: string | null;
              kargo_firma: string | null; kargo_takip: string | null;
              son_hareket_durum: string | null; son_hareket: string; hareketsiz_gun: string }[];
-  tasiyici: { kargo_firma: string; iade: number; saglam: number; hasarli: number; hasar_orani: number }[];
+  tasiyici: { kargo_firma: string; iade: number; bekliyor: number; geldi: number; islendi: number;
+              saglam: number; hasarli: number; hasar_orani: number }[];
+  gonderiTasiyici: { kargo_firma: string; gonderi: number; iade: number; teslim: number;
+                     iade_orani: number }[];
   sebepler: { sebep: string; adet: number }[];
   sebepKodlari: { kod: string; adet: number; gelmedi: number }[];
   gelmeyen: { id: number; kanal: string; siparis_no: string; musteri_ad: string | null;
