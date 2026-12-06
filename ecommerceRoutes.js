@@ -1004,6 +1004,26 @@ function ecommerceRoutes(pool) {
          WHERE ${ara} AND s.durum IN ('UnDelivered','Returned')
            AND s.iade_tarihi IS NOT NULL AND s.kargoya_verildi IS NOT NULL`, p);
 
+      // İADE AÇILDI AMA GELMEDİ — takip edilmek istenen asıl kayıp kalemi.
+      // Para iade edilmiş olabilir ve ürün de elde yok. Dönem filtresinden
+      // bağımsız: açık bir kayıp, ne zaman açıldığından bağımsız olarak
+      // kovalanması gerekiyor.
+      const gelmeyen = await pool.query(`
+        SELECT i.id, i.kanal, i.siparis_no, i.musteri_ad, i.sebep, i.sebep_kod,
+               i.kargo_firma, i.kargo_takip, i.giden_takip,
+               COALESCE(i.iade_tarihi, i.olusturuldu)::text AS iade_tarihi,
+               ROUND(EXTRACT(EPOCH FROM (NOW() - COALESCE(i.iade_tarihi, i.olusturuldu)))/86400) AS bekleyen_gun,
+               s.odenen,
+               COALESCE(json_agg(json_build_object('urun', k.urun, 'koli', k.koli_adedi))
+                        FILTER (WHERE k.id IS NOT NULL), '[]') AS kalemler
+          FROM iade_kayit i
+          LEFT JOIN iade_kalem k ON k.iade_id = i.id
+          LEFT JOIN ecom_siparis s ON s.kanal = i.kanal AND s.siparis_no = i.siparis_no
+         WHERE i.durum = 'bekliyor'
+         GROUP BY i.id, s.odenen
+         ORDER BY bekleyen_gun DESC NULLS LAST
+         LIMIT 100`);
+
       // Takılan gönderiler: 4+ gündür hareket yok ve hâlâ teslim edilmedi.
       // Tarih aralığından bağımsız — şu an müdahale gerektirenler.
       const takilan = await pool.query(`
@@ -1032,6 +1052,12 @@ function ecommerceRoutes(pool) {
       const sebepler = await pool.query(`
         SELECT sebep, COUNT(*)::int AS adet FROM iade_kayit GROUP BY 1 ORDER BY 2 DESC`);
 
+      // Trendyol'un gerçek talep kodları — kendi iki kategorimden çok daha bilgili.
+      const sebepKodlari = await pool.query(`
+        SELECT COALESCE(sebep_kod,'(kod yok)') AS kod, COUNT(*)::int AS adet,
+               COUNT(*) FILTER (WHERE durum = 'bekliyor')::int AS gelmedi
+          FROM iade_kayit GROUP BY 1 ORDER BY 2 DESC`);
+
       res.json({
         from, to,
         ozet: ozet.rows[0],
@@ -1040,11 +1066,19 @@ function ecommerceRoutes(pool) {
         iadeSuresi: iadeSuresi.rows[0],
         donusSuresi: donusSuresi.rows[0],
         takilan: takilan.rows,
+        gelmeyen: gelmeyen.rows,
+        gelmeyenOzet: {
+          adet: gelmeyen.rowCount,
+          tutar: gelmeyen.rows.reduce((t, x) => t + sayi(x.odenen), 0),
+          // 14 günü geçenler: kargo süreci bu kadar uzamaz, kovalanmalı.
+          gecikmis: gelmeyen.rows.filter(x => sayi(x.bekleyen_gun) > 14).length,
+        },
         tasiyici: tasiyici.rows.map(t => ({
           ...t,
           hasar_orani: (t.saglam + t.hasarli) ? +(100 * t.hasarli / (t.saglam + t.hasarli)).toFixed(1) : 0,
         })),
         sebepler: sebepler.rows,
+        sebepKodlari: sebepKodlari.rows,
       });
     } catch (e) {
       console.error('kargo-rapor:', e.message);
@@ -1179,7 +1213,11 @@ async function talepIadeOlustur(pool, t) {
     VALUES ($1,'trendyol',$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,'talep','sistem')
     ON CONFLICT (kanal, siparis_no) DO UPDATE SET
       kargo_firma = COALESCE(EXCLUDED.kargo_firma, iade_kayit.kargo_firma),
-      kargo_takip = COALESCE(EXCLUDED.kargo_takip, iade_kayit.kargo_takip),
+      -- kargo_takip YALNIZCA iade gönderisinin numarasıdır. COALESCE ile
+      -- eski değeri korursak giden kargonun numarası iade numarasıymış gibi
+      -- görünür ve depocu yanlış numarayla eşleştirir. Henüz oluşmadıysa boş
+      -- kalsın; arama sipariş no, müşteri adı ve giden numara üzerinden çalışıyor.
+      kargo_takip = EXCLUDED.kargo_takip,
       giden_takip = COALESCE(EXCLUDED.giden_takip, iade_kayit.giden_takip),
       musteri_ad  = COALESCE(EXCLUDED.musteri_ad,  iade_kayit.musteri_ad),
       siparis_tarihi = COALESCE(EXCLUDED.siparis_tarihi, iade_kayit.siparis_tarihi),
@@ -1331,8 +1369,10 @@ function iadeRoutes(pool) {
           FROM iade_kayit i
           LEFT JOIN iade_kalem k ON k.iade_id = i.id
          WHERE ${NORM('i.kargo_takip')} = $1
+            OR ${NORM('i.giden_takip')} = $1
             OR ${NORM('i.siparis_no')}  = $1
             OR (length(${NORM('i.kargo_takip')}) >= 6 AND ${NORM('i.kargo_takip')} LIKE '%'||$1)
+            OR (length(${NORM('i.giden_takip')}) >= 6 AND ${NORM('i.giden_takip')} LIKE '%'||$1)
             OR ($2 <> '' AND i.musteri_ad ILIKE '%'||$2||'%')
          GROUP BY i.id
          ORDER BY i.durum = 'bekliyor' DESC, i.olusturuldu DESC
