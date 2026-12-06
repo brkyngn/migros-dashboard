@@ -1118,7 +1118,15 @@ function ecommerceRoutes(pool) {
                COALESCE(SUM(k.kutu_saglam),0)::int                              AS saglam,
                COALESCE(SUM(k.kutu_hasarli),0)::int                             AS hasarli
           FROM iade_kayit i LEFT JOIN iade_kalem k ON k.iade_id = i.id
-         GROUP BY 1 ORDER BY 2 DESC`);
+         -- Sayfadaki dönem seçicisine uy. Filtre yokken bu tablo tüm
+         -- zamanları gösteriyordu: kullanıcı "Son 30 gün" seçerken gönderi
+         -- tablosu 30 güne, iade tablosu her şeye bakıyordu.
+         -- Ölçüt pazaryerinin iade tarihi; biz günde bir taradığımız için
+         -- kaydın bizde açıldığı an günler sonra olabiliyor, o yüzden
+         -- olusturuldu yalnızca yedek.
+         WHERE COALESCE(i.iade_tarihi, i.olusturuldu) >= $1::date
+           AND COALESCE(i.iade_tarihi, i.olusturuldu) < ($2::date + 1)
+         GROUP BY 1 ORDER BY 2 DESC`, p);
 
       // GÖNDERİ taşıyıcısı × iade oranı: hangi taşıyıcıyla gönderdiğimizde
       // daha çok iade geliyor. Yalnızca kargoya çıkmış gönderiler payda.
