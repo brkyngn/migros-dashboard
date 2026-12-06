@@ -11,6 +11,48 @@
 
 const KDV_VARSAYILAN = 20;
 
+// ---- Taşıyıcı tespiti (Shopify) ----------------------------------------
+//
+// Shopify fulfillment'ındaki trackingInfo.company alanı her siparişte
+// "Nestro" geliyor. Nestro TAŞIYICI DEĞİL: siparişi hazırlayıp kargoya veren
+// fulfillment firması. Gerçek taşıyıcı yalnızca takip numarasının önekinden
+// anlaşılıyor (nestro.link/track/<no> sayfası da "Kargo Firması" olarak
+// aynısını yazıyor; 6 numarayla doğrulandı, 2026-12-06).
+//
+// Önek tanınmazsa UYDURMUYORUZ. Taşıyıcıyı tahmin etmek, taşıyıcı bazlı
+// hasar/iade oranını yanlış firmaya yazar — raporun tek işi bu ayrımı
+// doğru yapmak. Tanınmayan önek raporda eşleme boşluğu olarak görünür.
+const NESTRO_TASIYICI = [
+  ['NES', 'HepsiJet MP'],
+  ['937', 'Aras Kargo'],
+];
+const NESTRO_BILINMEYEN = 'Nestro (bilinmeyen taşıyıcı)';
+
+function shopifyTasiyici(takip) {
+  if (!takip) return null;
+  const t = String(takip).trim().toUpperCase();
+  for (const [onek, firma] of NESTRO_TASIYICI) if (t.startsWith(onek)) return firma;
+  return NESTRO_BILINMEYEN;
+}
+
+// Aynı eşlemenin SQL hâli (geri doldurma için). Değerler yukarıdaki sabit
+// listeden geliyor, kullanıcı girdisi değil.
+const nestroTasiyiciSQL = (alan) => 'CASE ' +
+  NESTRO_TASIYICI.map(([o, f]) => `WHEN upper(${alan}) LIKE '${o}%' THEN '${f}'`).join(' ') +
+  ` ELSE '${NESTRO_BILINMEYEN}' END`;
+
+// "Kargoya çıktı mı" testi kanala göre değişiyor:
+//   Trendyol sipariş açılır açılmaz takip numarası veriyor — müşteri kargo
+//   çıkmadan vazgeçse bile numara duruyor. Orada tek geçerli kanıt sevk anı
+//   (operasyonsuz iadeleri bu ayıklıyor).
+//   Shopify'da takip numarası ancak fulfillment ile oluşuyor, yani numara
+//   varsa paket çıkmıştır. 2026-10 öncesi çekimlerde fulfillment.createdAt
+//   okunmadığı için 88 eski siparişte sevk tarihi boş kaldı; numarayı da
+//   kanıt saymazsak o paketler "hiç gönderilmemiş" gibi davranır.
+const KARGOYA_CIKTI = (t = 's') =>
+  `(${t}.kargoya_verildi IS NOT NULL` +
+  ` OR (${t}.kanal = 'shopify' AND ${t}.kargo_takip IS NOT NULL))`;
+
 // ---------------------------------------------------------------- tablolar
 
 async function initializeEcomTables(pool) {
@@ -201,6 +243,29 @@ async function initializeEcomTables(pool) {
   for (const k of ['talep_id', 'kaynak', 'sebep_kod', 'giden_takip']) {
     await pool.query(`ALTER TABLE iade_kayit ADD COLUMN IF NOT EXISTS ${k} TEXT`);
   }
+
+  // Taşıyıcısı "Nestro" yazılmış eski Shopify kayıtlarını gerçek taşıyıcıya
+  // çevir. Yazma anındaki düzeltme tek başına yetmiyor: çekim penceresi 60
+  // gün, dışına düşen siparişler bir daha yazılmıyor. IS DISTINCT FROM ile
+  // hem fikirde olanlara dokunmuyor, hem eşleme listesi büyüyünce kendini
+  // düzeltiyor.
+  const tasiyiciDuzeltme = await pool.query(`
+    UPDATE ecom_siparis
+       SET kargo_firma = ${nestroTasiyiciSQL('kargo_takip')}
+     WHERE kanal = 'shopify' AND kargo_takip IS NOT NULL
+       AND kargo_firma IS DISTINCT FROM ${nestroTasiyiciSQL('kargo_takip')}`);
+  if (tasiyiciDuzeltme.rowCount) {
+    console.log(`   taşıyıcı düzeltildi: ${tasiyiciDuzeltme.rowCount} Shopify siparişi`);
+  }
+  // İade kayıtları taşıyıcıyı siparişten kopyalıyor; açılmış kayıtları da
+  // aynı düzeltmeye tabi tut.
+  await pool.query(`
+    UPDATE iade_kayit i
+       SET kargo_firma = s.kargo_firma
+      FROM ecom_siparis s
+     WHERE s.kanal = i.kanal AND s.siparis_no = i.siparis_no
+       AND i.kanal = 'shopify' AND s.kargo_firma IS NOT NULL
+       AND i.kargo_firma IS DISTINCT FROM s.kargo_firma`);
 
   await pool.query(`CREATE INDEX IF NOT EXISTS ix_iade_durum  ON iade_kayit (durum, olusturuldu DESC)`);
   await pool.query(`CREATE INDEX IF NOT EXISTS ix_iade_takip  ON iade_kayit (kargo_takip)`);
@@ -654,7 +719,9 @@ async function shopifyCek(pool, baslangic, bitis) {
         para_birimi: o.currentTotalPriceSet?.shopMoney?.currencyCode || 'TRY',
         // Bir siparişin birden çok gönderisi olabilir; iade takibinde ilk
         // takip numarası yeterli (hepsini tutmak ayrı tablo gerektirir).
-        kargo_firma: takip?.company || null,
+        // takip.company daima "Nestro" (fulfillment firması) geliyor; raporun
+        // ihtiyacı olan gerçek taşıyıcıyı numaradan türetiyoruz.
+        kargo_firma: shopifyTasiyici(takip?.number) || takip?.company || null,
         kargo_takip: takip?.number || null,
         kargo_link: takip?.url || null,
         kargoya_verildi: sevk?.createdAt ? new Date(sevk.createdAt) : null,
@@ -1062,7 +1129,7 @@ function ecommerceRoutes(pool) {
                COUNT(*) FILTER (WHERE s.teslim_tarihi IS NOT NULL)::int AS teslim
           FROM ecom_siparis s
           LEFT JOIN iade_kayit i ON i.kanal = s.kanal AND i.siparis_no = s.siparis_no
-         WHERE ${ara} AND s.kargoya_verildi IS NOT NULL AND NOT s.iptal
+         WHERE ${ara} AND ${KARGOYA_CIKTI()} AND NOT s.iptal
          GROUP BY 1 HAVING COUNT(*) >= 5
          ORDER BY 2 DESC`, p);
 
@@ -1288,15 +1355,22 @@ async function talepIadeOlustur(pool, t) {
 
 async function iadeTara(pool, gun = 60) {
     const aday = await pool.query(`
-      SELECT s.id, s.durum, s.kanal
+      SELECT s.id, s.durum, s.kanal, s.son_hareket_durum
         FROM ecom_siparis s
         LEFT JOIN iade_kayit i ON i.kanal = s.kanal AND i.siparis_no = s.siparis_no
        WHERE i.id IS NULL
          AND s.tarih > NOW() - ($1 || ' days')::interval
          AND (
            (s.kanal='trendyol' AND s.durum IN ('Returned','UnDelivered'))
-           -- Shopify'da iade parasal; kargoya verilmemişse fiziksel dönüş yok.
-           OR (s.kanal='shopify' AND s.iade AND s.kargo_takip IS NOT NULL)
+           -- Shopify'da fiziksel dönüş iki yoldan belli oluyor:
+           --   (a) para iadesi yapılmış (müşteri iadesi),
+           --   (b) kargo olayı FAILURE — taşıyıcı teslim edemedi ve paket
+           --       depoya dönüyor. Trendyol'daki 'UnDelivered'ın karşılığı;
+           --       para iadesi şartı arandığı için bunlar hiç görülmüyordu.
+           -- Kargoya çıkmamış siparişte fiziksel paket yok: operasyonsuz
+           -- iade, listeye girmez.
+           OR (s.kanal='shopify' AND ${KARGOYA_CIKTI()}
+               AND (s.iade OR s.son_hareket_durum = 'FAILURE'))
          )`, [String(gun)]);
 
     // Mevcut kayıtların eksik tarihlerini de tamamla: açılıştaki geri
@@ -1336,12 +1410,13 @@ async function iadeTara(pool, gun = 60) {
       DELETE FROM iade_kayit i
        USING ecom_siparis s
        WHERE s.kanal = i.kanal AND s.siparis_no = i.siparis_no
-         AND i.durum = 'bekliyor' AND s.kargoya_verildi IS NULL`);
+         AND i.durum = 'bekliyor' AND NOT ${KARGOYA_CIKTI()}`);
 
     // 2) Paket durumundan: talebi olmayan, teslim edilemeyip geri dönenler
     let acilan = 0;
     for (const a of aday.rows) {
-      const sebep = a.durum === 'UnDelivered' ? 'teslim_edilemedi' : 'musteri_iadesi';
+      const teslimEdilemedi = a.durum === 'UnDelivered' || a.son_hareket_durum === 'FAILURE';
+      const sebep = teslimEdilemedi ? 'teslim_edilemedi' : 'musteri_iadesi';
       const r = await iadeOlustur(pool, a.id, sebep, 'sistem');
       if (r.yeni) acilan++;
     }
