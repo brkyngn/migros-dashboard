@@ -14,6 +14,16 @@ const ARALIKLAR = [
   { etiket: 'Son 90 gün', gun: 90 },
 ];
 
+// Aynı kargo firması iki kanalda iki ayrı sözleşme: Trendyol'un Aras
+// anlaşması ile bizim Nestro üzerinden çıkan Aras gönderimiz ayrı ayrı
+// ölçülüyor. Kanal sütunu olmadan tabloda "iki tane Aras Kargo" gibi
+// duruyor ve hata sanılıyor.
+const KANAL_AD: Record<string, string> = {
+  trendyol: 'Trendyol',
+  shopify: 'KittyCady.com',
+};
+const kanalAd = (k: string) => KANAL_AD[k] || k;
+
 const SEBEP_AD: Record<string, string> = {
   musteri_iadesi: 'Müşteri iadesi',
   teslim_edilemedi: 'Teslim edilemedi',
@@ -255,6 +265,7 @@ export default function KargoRaporlari() {
                 <table className="w-full text-sm">
                   <thead><tr className="bg-gray-50 text-xs text-gray-500 uppercase tracking-wide">
                     <th className="px-4 py-2 text-left">Taşıyıcı</th>
+                    <th className="px-4 py-2 text-left">Kanal</th>
                     <th className="px-4 py-2 text-right">İade</th>
                     <th className="px-4 py-2 text-right">Bekliyor</th>
                     <th className="px-4 py-2 text-right">İşlendi</th>
@@ -263,8 +274,9 @@ export default function KargoRaporlari() {
                   </tr></thead>
                   <tbody>
                     {veri.tasiyici.map(t => (
-                      <tr key={t.kargo_firma} className="border-t border-gray-100">
+                      <tr key={`${t.kargo_firma}|${t.kanal}`} className="border-t border-gray-100">
                         <td className="px-4 py-2.5">{t.kargo_firma}</td>
+                        <td className="px-4 py-2.5 text-xs text-gray-500">{kanalAd(t.kanal)}</td>
                         <td className="px-4 py-2.5 text-right font-medium">{formatNum(t.iade)}</td>
                         <td className="px-4 py-2.5 text-right text-amber-600">{formatNum(t.bekliyor)}</td>
                         <td className="px-4 py-2.5 text-right text-gray-500">{formatNum(t.islendi)}</td>
@@ -294,17 +306,29 @@ export default function KargoRaporlari() {
                 <table className="w-full text-sm">
                   <thead><tr className="bg-gray-50 text-xs text-gray-500 uppercase tracking-wide">
                     <th className="px-4 py-2 text-left">Taşıyıcı</th>
+                    <th className="px-4 py-2 text-left">Kanal</th>
                     <th className="px-4 py-2 text-right">Gönderi</th>
                     <th className="px-4 py-2 text-right">Teslim</th>
+                    <th className="px-4 py-2 text-right">Teslim oranı</th>
                     <th className="px-4 py-2 text-right">İade</th>
                     <th className="px-4 py-2 text-right">İade oranı</th>
                   </tr></thead>
                   <tbody>
-                    {veri.gonderiTasiyici.map(t => (
-                      <tr key={t.kargo_firma} className="border-t border-gray-100">
+                    {veri.gonderiTasiyici.map(t => {
+                      // Teslim oranı iade oranından bağımsız bir sinyal:
+                      // taşıyıcı teslim edemiyorsa paket zaten geri dönüyor.
+                      const teslimOrani = t.gonderi > 0 ? (100 * t.teslim) / t.gonderi : 0;
+                      return (
+                      <tr key={`${t.kargo_firma}|${t.kanal}`} className="border-t border-gray-100">
                         <td className="px-4 py-2.5">{t.kargo_firma}</td>
+                        <td className="px-4 py-2.5 text-xs text-gray-500">{kanalAd(t.kanal)}</td>
                         <td className="px-4 py-2.5 text-right">{formatNum(t.gonderi)}</td>
                         <td className="px-4 py-2.5 text-right text-green-700">{formatNum(t.teslim)}</td>
+                        <td className="px-4 py-2.5 text-right">
+                          <span className={teslimOrani < 90 ? 'font-semibold text-red-600' : 'text-gray-700'}>
+                            {formatPct(teslimOrani)}
+                          </span>
+                        </td>
                         <td className="px-4 py-2.5 text-right text-red-600">{formatNum(t.iade)}</td>
                         <td className="px-4 py-2.5 text-right font-semibold">
                           <span className={t.iade_orani >= 5 ? 'text-red-600' : 'text-gray-700'}>
@@ -312,7 +336,8 @@ export default function KargoRaporlari() {
                           </span>
                         </td>
                       </tr>
-                    ))}
+                      );
+                    })}
                   </tbody>
                 </table>
               </div>

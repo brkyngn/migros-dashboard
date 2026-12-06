@@ -49,6 +49,17 @@ const nestroTasiyiciSQL = (alan) => 'CASE ' +
 //   varsa paket çıkmıştır. 2026-10 öncesi çekimlerde fulfillment.createdAt
 //   okunmadığı için 88 eski siparişte sevk tarihi boş kaldı; numarayı da
 //   kanıt saymazsak o paketler "hiç gönderilmemiş" gibi davranır.
+// Taşıyıcı adı iki ayrı kaynaktan geliyor ve aynı firma iki ad taşıyor:
+// Trendyol kendi API'sinde "Aras Kargo Marketplace" diyor, Shopify tarafında
+// numaradan türettiğimiz ad "Aras Kargo". Aynı kurye ağı ama AYRI sözleşme
+// (biri Trendyol'un anlaşması, diğeri bizim Nestro üzerinden çıkan
+// gönderimiz), o yüzden satırları BİRLEŞTİRMİYORUZ — performansları ayrı
+// ölçülmeli. Yalnızca pazaryeri eki ("Marketplace", "MP") atılıyor ki aynı
+// firma tabloda aynı adla görünsün; hangi sözleşme olduğunu kanal sütunu
+// söylüyor.
+const TASIYICI_ADI = (t = 's') =>
+  `regexp_replace(COALESCE(${t}.kargo_firma,'Bilinmiyor'), '\\s+(Marketplace|MP)$', '')`;
+
 const KARGOYA_CIKTI = (t = 's') =>
   `(${t}.kargoya_verildi IS NOT NULL` +
   ` OR (${t}.kanal = 'shopify' AND ${t}.kargo_takip IS NOT NULL))`;
@@ -1110,7 +1121,7 @@ function ecommerceRoutes(pool) {
       // tüm durumları kapsıyor — bekleyenleri dışarıda bırakmak taşıyıcının
       // yükünü olduğundan küçük gösterirdi.
       const tasiyici = await pool.query(`
-        SELECT COALESCE(i.kargo_firma,'Bilinmiyor') AS kargo_firma,
+        SELECT ${TASIYICI_ADI('i')} AS kargo_firma, i.kanal,
                COUNT(DISTINCT i.id)::int                                        AS iade,
                COUNT(DISTINCT i.id) FILTER (WHERE i.durum='bekliyor')::int      AS bekliyor,
                COUNT(DISTINCT i.id) FILTER (WHERE i.durum='geldi')::int         AS geldi,
@@ -1126,20 +1137,20 @@ function ecommerceRoutes(pool) {
          -- olusturuldu yalnızca yedek.
          WHERE COALESCE(i.iade_tarihi, i.olusturuldu) >= $1::date
            AND COALESCE(i.iade_tarihi, i.olusturuldu) < ($2::date + 1)
-         GROUP BY 1 ORDER BY 2 DESC`, p);
+         GROUP BY 1, 2 ORDER BY 3 DESC`, p);
 
       // GÖNDERİ taşıyıcısı × iade oranı: hangi taşıyıcıyla gönderdiğimizde
       // daha çok iade geliyor. Yalnızca kargoya çıkmış gönderiler payda.
       const gonderiTasiyici = await pool.query(`
-        SELECT COALESCE(s.kargo_firma,'Bilinmiyor') AS kargo_firma,
+        SELECT ${TASIYICI_ADI('s')} AS kargo_firma, s.kanal,
                COUNT(*)::int                                   AS gonderi,
                COUNT(i.id)::int                                AS iade,
                COUNT(*) FILTER (WHERE s.teslim_tarihi IS NOT NULL)::int AS teslim
           FROM ecom_siparis s
           LEFT JOIN iade_kayit i ON i.kanal = s.kanal AND i.siparis_no = s.siparis_no
          WHERE ${ara} AND ${KARGOYA_CIKTI()} AND NOT s.iptal
-         GROUP BY 1 HAVING COUNT(*) >= 5
-         ORDER BY 2 DESC`, p);
+         GROUP BY 1, 2 HAVING COUNT(*) >= 5
+         ORDER BY 3 DESC`, p);
 
       // İade sebebi: 'teslim_edilemedi' adres/kargo sorunu demek, düzeltilebilir.
       const sebepler = await pool.query(`
