@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
-  fetchIadeListe, fetchIadeHavuz, iadeAra, iadeGeldi, iadeGeriAl, iadeIsle,
+  fetchIadeListe, fetchIadeHavuz, iadeAra, iadeGeldi, iadeGeriAl, iadeIsle, iadeIslemIptal,
   iadeOlustur, iadeOtomatikTara,
 } from '../api/ecommerce';
 import type { IadeKayit, IadeHavuz, AramaSonuc } from '../api/ecommerce';
@@ -8,7 +8,7 @@ import { formatNum } from '../utils/formatters';
 import LoadingSkeleton from '../components/common/LoadingSkeleton';
 
 const DURUMLAR = [
-  { id: '', etiket: 'Tümü', renk: '#374151' },
+  { id: '', etiket: 'Açık işler', renk: '#374151' },
   { id: 'bekliyor', etiket: 'Bekliyor', renk: '#f5a623' },
   { id: 'geldi', etiket: 'Geldi', renk: '#0891b2' },
   { id: 'islendi', etiket: 'İşlendi', renk: '#16a34a' },
@@ -35,16 +35,65 @@ function DurumRozeti({ durum }: { durum: string }) {
   );
 }
 
-// Hasar girişi: depoda telefonla, muhtemelen eldivenle kullanılacak.
-// Yazı alanı yerine büyük artı/eksi — koli 4'ten fazla kutu içerebildiği
-// için (çok kolili sipariş) sabit 0-4 düğmesi yetmiyor.
 const KOLI_ICI = 4;
 
-// Kutuları olduğu gibi göster: hasarlıya dokun, üstüne kırmızı çarpı gelsin.
-// Sayaçla rakam ayarlamak yerine doğrudan nesneyi seçmek depoda daha hızlı
-// ve yanlış sayı girme ihtimalini ortadan kaldırıyor.
-function Kutular({ toplam, secili, degisti }: {
-  toplam: number; secili: Set<number>; degisti: (s: Set<number>) => void;
+// Ürün görselleri Shopify CDN'inden (mağazadaki ürün fotoğrafının aynısı).
+// Depocu kutuyu elinde tutarken ekrandakiyle eşleştirebilsin diye jenerik
+// emoji yerine gerçek ambalaj gösteriliyor.
+const URUN_GORSEL: Record<string, string> = {
+  'Active Carbon': 'https://cdn.shopify.com/s/files/1/0999/8581/7921/files/ActiveCarbonkutu.jpg?v=1786127371&width=160',
+  'Marseille Breeze': 'https://cdn.shopify.com/s/files/1/0999/8581/7921/files/marseillekutu.jpg?v=1786127568&width=160',
+};
+
+function UrunGorsel({ urun, sonuk }: { urun: string; sonuk?: boolean }) {
+  const src = URUN_GORSEL[urun];
+  const [hata, setHata] = useState(false);
+  // Görsel yüklenmezse (CDN değişti, bağlantı yok) emojiye düş —
+  // depoda ekranın boş kalması işi durdurur.
+  if (!src || hata) return <span className={`text-2xl ${sonuk ? 'opacity-25' : ''}`}>📦</span>;
+  return (
+    <img src={src} alt="" loading="lazy" onError={() => setHata(true)}
+         className={`w-full h-full object-contain p-1 ${sonuk ? 'opacity-20' : ''}`} />
+  );
+}
+
+// ADIM 1 (yalnız çok kolili siparişte): hangi koliler gelmedi?
+// Kutularla aynı mantık — sorunlu olana dokunuluyor.
+function Koliler({ toplam, gelmeyen, degisti }: {
+  toplam: number; gelmeyen: Set<number>; degisti: (s: Set<number>) => void;
+}) {
+  const cevir = (i: number) => {
+    const y = new Set(gelmeyen);
+    if (y.has(i)) y.delete(i); else y.add(i);
+    degisti(y);
+  };
+  return (
+    <div className="grid grid-cols-4 gap-2">
+      {Array.from({ length: toplam }).map((_, i) => {
+        const yok = gelmeyen.has(i);
+        return (
+          <button key={i} type="button" onClick={() => cevir(i)}
+            aria-pressed={yok}
+            aria-label={`${i + 1}. koli — ${yok ? 'gelmedi' : 'geldi'}`}
+            className={`relative aspect-square rounded-xl border-2 flex flex-col items-center
+              justify-center gap-0.5 transition-colors select-none
+              ${yok ? 'bg-gray-100 border-gray-400' : 'bg-white border-cyan-500'}`}>
+            <span className={`text-2xl ${yok ? 'opacity-25 grayscale' : ''}`}>📦</span>
+            <span className={`text-[10px] font-semibold ${yok ? 'text-gray-400' : 'text-cyan-700'}`}>
+              {yok ? 'gelmedi' : `${i + 1}. koli`}
+            </span>
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
+// ADIM 2: gelen kolilerin kutuları. Hasarlıya dokun, kırmızı çarpı gelsin.
+// Nesneyi doğrudan seçmek sayaçla rakam ayarlamaktan hızlı ve yanlış sayı
+// girme ihtimalini ortadan kaldırıyor.
+function Kutular({ toplam, urun, secili, degisti }: {
+  toplam: number; urun: string; secili: Set<number>; degisti: (s: Set<number>) => void;
 }) {
   const koliSayisi = Math.max(1, Math.ceil(toplam / KOLI_ICI));
   const cevir = (i: number) => {
@@ -71,13 +120,13 @@ function Kutular({ toplam, secili, degisti }: {
                     key={i} type="button" onClick={() => cevir(i)}
                     aria-pressed={hasarli}
                     aria-label={`${i + 1}. kutu — ${hasarli ? 'hasarlı' : 'sağlam'}`}
-                    className={`relative aspect-square rounded-xl border-2 flex items-center justify-center
-                      transition-colors select-none
+                    className={`relative aspect-square rounded-xl border-2 overflow-hidden
+                      flex items-center justify-center transition-colors select-none
                       ${hasarli
                         ? 'bg-red-50 border-red-500'
                         : 'bg-white border-gray-200 active:border-gray-400'}`}
                   >
-                    <span className={`text-2xl ${hasarli ? 'opacity-25' : ''}`}>📦</span>
+                    <UrunGorsel urun={urun} sonuk={hasarli} />
                     {hasarli && (
                       <svg viewBox="0 0 48 48" className="absolute inset-0 w-full h-full p-2"
                            aria-hidden="true">
@@ -103,10 +152,20 @@ function IadeKarti({ k, guncelle, havuzYenile }: {
 }) {
   // sku → hasarlı işaretlenen kutu indeksleri
   const [hasar, setHasar] = useState<Record<string, Set<number>>>({});
+  // sku → gelmeyen koli indeksleri (çok kolili siparişlerde)
+  const [eksikKoli, setEksikKoli] = useState<Record<string, Set<number>>>({});
   const [kaydediyor, setKaydediyor] = useState(false);
   const [hata, setHata] = useState<string | null>(null);
 
+  const cokKoli = k.kalemler.some(x => x.koli_adedi > 1);
+  // Çok kolili siparişte önce "hangi koliler geldi" sorulur; tek koliliyse
+  // o adım atlanıyor, gereksiz tıklama olurdu.
+  const [koliAsamasi, setKoliAsamasi] = useState(cokKoli);
+
   const hasarliSayisi = (sku: string) => hasar[sku]?.size ?? 0;
+  const gelenKoli = (x: { sku: string; koli_adedi: number }) =>
+    x.koli_adedi - (eksikKoli[x.sku]?.size ?? 0);
+  const gelenKutu = (x: { sku: string; koli_adedi: number }) => gelenKoli(x) * KOLI_ICI;
 
   // Kart "geldi"ye geçince ekranda kalsın: liste yeniden kurulmadığı için
   // yerinden oynamıyor, ama alta doğru büyüdüğünden görüş alanının dışına
@@ -138,8 +197,29 @@ function IadeKarti({ k, guncelle, havuzYenile }: {
     setKaydediyor(true); setHata(null);
     try {
       await iadeGeriAl(k.id);
-      setHasar({});   // işaretlenen kutular da sıfırlansın
+      setHasar({}); setEksikKoli({}); setKoliAsamasi(cokKoli);
       guncelle(k.durum, { ...k, durum: 'bekliyor', geldi_at: null });
+    } catch (e) { setHata(e instanceof Error ? e.message : 'Hata'); }
+    finally { setKaydediyor(false); }
+  };
+
+  // İşlenmiş kaydı geri alma: kutu sayımları sıfırlanıp havuzdan düşeceği
+  // için onay soruyoruz. Yanlışlıkla basılırsa veri sessizce bozulurdu.
+  const islemIptal = async () => {
+    const ozet = k.kalemler.map(x => `${x.urun}: ${x.kutu_saglam} sağlam / ${x.kutu_hasarli} hasarlı`).join('\n');
+    const onay = window.confirm(
+      `Bu iade işlemini iptal etmek üzeresiniz.\n\n${ozet}\n\n` +
+      'Kayıt "bekliyor" durumuna dönecek ve bu kutular havuzdan düşülecek. Emin misiniz?');
+    if (!onay) return;
+    setKaydediyor(true); setHata(null);
+    try {
+      await iadeIslemIptal(k.id);
+      setHasar({}); setEksikKoli({}); setKoliAsamasi(cokKoli);
+      guncelle(k.durum, {
+        ...k, durum: 'bekliyor', geldi_at: null, islendi_at: null, isleyen: null,
+        kalemler: k.kalemler.map(x => ({ ...x, kutu_saglam: 0, kutu_hasarli: 0, gelen_koli: null })),
+      });
+      havuzYenile();
     } catch (e) { setHata(e instanceof Error ? e.message : 'Hata'); }
     finally { setKaydediyor(false); }
   };
@@ -147,7 +227,11 @@ function IadeKarti({ k, guncelle, havuzYenile }: {
   const isle = async () => {
     setKaydediyor(true); setHata(null);
     try {
-      const r = await iadeIsle(k.id, k.kalemler.map(x => ({ sku: x.sku, kutu_hasarli: hasarliSayisi(x.sku) })));
+      const r = await iadeIsle(k.id, k.kalemler.map(x => ({
+        sku: x.sku,
+        kutu_hasarli: hasarliSayisi(x.sku),
+        gelen_koli: gelenKoli(x),
+      })));
       guncelle(k.durum, {
         ...k, durum: 'islendi', islendi_at: new Date().toISOString(),
         kalemler: r.kalemler,
@@ -223,9 +307,42 @@ function IadeKarti({ k, guncelle, havuzYenile }: {
           </button>
         )}
 
-        {/* Paket geldi işaretlenince kutular DOĞRUDAN açılıyor; araya
-            "hasar girişi yap" adımı koymak gereksiz bir tıklamaydı. */}
-        {k.durum === 'geldi' && (
+        {/* ADIM 1 — yalnız çok kolili siparişte: hangi koliler gelmedi? */}
+        {k.durum === 'geldi' && koliAsamasi && (
+          <div className="space-y-3 pt-2 border-t border-gray-100">
+            <div className="text-xs text-gray-500">
+              Gelmeyen kolilere dokunun. Hepsi geldiyse doğrudan devam edin.
+            </div>
+            {k.kalemler.filter(x => x.koli_adedi > 1).map(x => (
+              <div key={x.sku} className="space-y-2">
+                <div className="flex items-baseline justify-between">
+                  <span className="text-xs font-medium text-gray-700">{x.urun}</span>
+                  <span className="text-xs">
+                    <b className="text-cyan-700">{gelenKoli(x)}</b>
+                    <span className="text-gray-400"> / {x.koli_adedi} koli geldi</span>
+                  </span>
+                </div>
+                <Koliler toplam={x.koli_adedi}
+                         gelmeyen={eksikKoli[x.sku] ?? new Set<number>()}
+                         degisti={s => setEksikKoli(e => ({ ...e, [x.sku]: s }))} />
+              </div>
+            ))}
+            <div className="flex gap-2">
+              <button onClick={geriAl} disabled={kaydediyor}
+                      className="w-1/3 h-12 rounded-lg border border-gray-300 bg-white text-gray-700 font-medium text-sm disabled:opacity-50">
+                İptal
+              </button>
+              <button onClick={() => setKoliAsamasi(false)}
+                      className="flex-1 h-12 rounded-lg bg-gray-800 text-white font-semibold text-sm">
+                Devam · {k.kalemler.reduce((t, x) => t + gelenKutu(x), 0)} kutu
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* ADIM 2 — kutular. "Paket geldi"den sonra doğrudan açılıyor;
+            araya "hasar girişi yap" adımı koymak gereksiz tıklamaydı. */}
+        {k.durum === 'geldi' && !koliAsamasi && (
           <div className="space-y-3 pt-2 border-t border-gray-100">
             <div className="text-xs text-gray-500">
               Hasarlı kutulara dokunun, sonra kaydedin.
@@ -235,7 +352,7 @@ function IadeKarti({ k, guncelle, havuzYenile }: {
                 <div className="flex items-baseline justify-between">
                   <span className="text-xs font-medium text-gray-700">{x.urun}</span>
                   <span className="text-xs">
-                    <b className="text-green-700">{x.kutu_toplam - hasarliSayisi(x.sku)}</b>
+                    <b className="text-green-700">{gelenKutu(x) - hasarliSayisi(x.sku)}</b>
                     <span className="text-gray-400"> sağlam</span>
                     {hasarliSayisi(x.sku) > 0 && (
                       <>
@@ -244,19 +361,33 @@ function IadeKarti({ k, guncelle, havuzYenile }: {
                         <span className="text-gray-400"> hasarlı</span>
                       </>
                     )}
+                    {gelenKoli(x) < x.koli_adedi && (
+                      <>
+                        <span className="text-gray-300"> · </span>
+                        <b className="text-amber-600">{x.koli_adedi - gelenKoli(x)}</b>
+                        <span className="text-gray-400"> koli eksik</span>
+                      </>
+                    )}
                   </span>
                 </div>
-                <Kutular
-                  toplam={x.kutu_toplam}
-                  secili={hasar[x.sku] ?? new Set<number>()}
-                  degisti={s => setHasar(h => ({ ...h, [x.sku]: s }))}
-                />
+                {gelenKutu(x) > 0 ? (
+                  <Kutular
+                    toplam={gelenKutu(x)} urun={x.urun}
+                    secili={hasar[x.sku] ?? new Set<number>()}
+                    degisti={s => setHasar(h => ({ ...h, [x.sku]: s }))}
+                  />
+                ) : (
+                  <div className="text-xs text-amber-700 bg-amber-50 rounded-lg px-3 py-2">
+                    Bu üründen hiç koli gelmedi.
+                  </div>
+                )}
               </div>
             ))}
             <div className="flex gap-2">
-              <button onClick={geriAl} disabled={kaydediyor}
+              <button onClick={() => (cokKoli ? setKoliAsamasi(true) : geriAl())}
+                      disabled={kaydediyor}
                       className="w-1/3 h-12 rounded-lg border border-gray-300 bg-white text-gray-700 font-medium text-sm disabled:opacity-50">
-                İptal
+                {cokKoli ? 'Geri' : 'İptal'}
               </button>
               <button onClick={isle} disabled={kaydediyor}
                       className="flex-1 h-12 rounded-lg bg-green-600 text-white font-semibold text-sm disabled:opacity-50">
@@ -264,6 +395,14 @@ function IadeKarti({ k, guncelle, havuzYenile }: {
               </button>
             </div>
           </div>
+        )}
+
+        {/* İşlenmiş kayıt: hatalı girişi düzeltme yolu */}
+        {k.durum === 'islendi' && (
+          <button onClick={islemIptal} disabled={kaydediyor}
+                  className="w-full h-11 rounded-lg border border-gray-300 text-gray-600 text-xs font-medium disabled:opacity-50">
+            {kaydediyor ? 'İptal ediliyor…' : 'İşlemi iptal et'}
+          </button>
         )}
       </div>
     </div>
@@ -306,7 +445,12 @@ export default function KargoOperasyonlari() {
   const yukle = useCallback(async () => {
     setYukleniyor(true); setHata(null);
     try {
-      const [l, h] = await Promise.all([fetchIadeListe(durum || undefined), fetchIadeHavuz()]);
+      const [l, h] = await Promise.all([
+        // "Tümü" işlenmişleri hariç tutuyor: biten iş listeyi şişirip
+        // bekleyen paketleri gözden kaçırtıyordu.
+        fetchIadeListe(durum || undefined, durum ? undefined : 'islendi'),
+        fetchIadeHavuz(),
+      ]);
       setListe(l.sonuc);
       setSayim(Object.fromEntries(l.sayim.map(x => [x.durum, x.adet])));
       setHavuz(h.havuz);

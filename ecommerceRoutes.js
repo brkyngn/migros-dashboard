@@ -1135,6 +1135,9 @@ function iadeRoutes(pool) {
   router.get('/iade/liste', async (req, res) => {
     try {
       const durum = req.query.durum;
+      // "Tümü" sekmesi işlenmişleri göstermiyor: biten iş listeyi şişirip
+      // bekleyen paketleri gözden kaçırtıyor.
+      const haric = req.query.haric;
       const limit = Math.min(parseInt(req.query.limit, 10) || 100, 500);
       const r = await pool.query(`
         SELECT i.*, i.olusturuldu::text AS olusturuldu_t,
@@ -1146,9 +1149,10 @@ function iadeRoutes(pool) {
           FROM iade_kayit i
           LEFT JOIN iade_kalem k ON k.iade_id = i.id
          WHERE ($1::text IS NULL OR i.durum = $1)
+           AND ($3::text IS NULL OR i.durum <> $3)
          GROUP BY i.id
          ORDER BY i.olusturuldu DESC
-         LIMIT $2`, [durum || null, limit]);
+         LIMIT $2`, [durum || null, limit, haric || null]);
 
       const sayim = await pool.query(
         'SELECT durum, COUNT(*)::int AS adet FROM iade_kayit GROUP BY durum');

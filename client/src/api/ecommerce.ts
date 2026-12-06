@@ -110,6 +110,7 @@ export interface IadeKalem {
   sku: string; urun: string;
   koli_adedi: number; kutu_toplam: number;
   kutu_saglam: number; kutu_hasarli: number;
+  gelen_koli: number | null;
 }
 
 export interface IadeKayit {
@@ -147,8 +148,8 @@ async function json<T>(r: Response): Promise<T> {
   return v as T;
 }
 
-export const fetchIadeListe = (durum?: string) =>
-  fetch(`/api/iade/liste?${q({ durum, limit: '300' })}`)
+export const fetchIadeListe = (durum?: string, haric?: string) =>
+  fetch(`/api/iade/liste?${q({ durum, haric, limit: '300' })}`)
     .then(r => json<{ sonuc: IadeKayit[]; sayim: { durum: string; adet: number }[] }>(r));
 
 export const fetchIadeHavuz = () =>
@@ -172,8 +173,13 @@ export const iadeGeriAl = (id: number) =>
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}',
   }).then(r => json<{ id: number; durum: string }>(r));
 
+export const iadeIslemIptal = (id: number) =>
+  fetch(`/api/iade/${id}/islem-iptal`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}',
+  }).then(r => json<{ id: number; durum: string }>(r));
+
 export const iadeIsle = (
-  id: number, kalemler: { sku: string; kutu_hasarli: number }[],
+  id: number, kalemler: { sku: string; kutu_hasarli: number; gelen_koli?: number }[],
   isleyen?: string, aciklama?: string,
 ) =>
   fetch(`/api/iade/${id}/isle`, {
