@@ -261,9 +261,18 @@ function IadeKarti({ k, guncelle, havuzYenile }: {
             </div>
             {/* Takip no kendi satırında ve eşgenişlikli: depocu bunu eldeki
                 etiketle karşılaştırıyor, rakam ortasından kırılmamalı. */}
-            {k.kargo_takip && (
+            {/* İade kargosu Nestro'nun elindeki etiket; giden kargo referans.
+                İkisini karıştırmamak için ayrı etiketleniyor. */}
+            {k.kargo_takip ? (
               <div className="font-mono text-[13px] text-gray-800 tracking-tight mt-0.5">
-                {k.kargo_takip}
+                <span className="font-sans text-[10px] text-gray-400 mr-1">İADE</span>{k.kargo_takip}
+              </div>
+            ) : (
+              <div className="text-[11px] text-gray-400 mt-0.5">İade kargo no henüz yok</div>
+            )}
+            {k.giden_takip && k.giden_takip !== k.kargo_takip && (
+              <div className="font-mono text-[12px] text-gray-500 tracking-tight">
+                <span className="font-sans text-[10px] text-gray-400 mr-1">GİDEN</span>{k.giden_takip}
               </div>
             )}
           </div>

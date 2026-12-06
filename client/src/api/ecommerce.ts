@@ -118,6 +118,9 @@ export interface IadeKayit {
   kanal: string; siparis_no: string;
   kargo_firma: string | null; kargo_takip: string | null;
   musteri_ad: string | null;
+  giden_takip: string | null;      // giden kargonun numarası
+  sebep_kod: string | null;        // Trendyol talep kodu (WRONGORDER…)
+  kaynak: string | null;           // 'talep' | 'paket'
   siparis_tarihi: string | null;   // müşterinin sipariş verdiği an
   iade_tarihi: string | null;      // pazaryerinin iadeyi işaretlediği an
   sebep: string; durum: IadeDurum;
@@ -226,6 +229,13 @@ export interface KargoRapor {
              son_hareket_durum: string | null; son_hareket: string; hareketsiz_gun: string }[];
   tasiyici: { kargo_firma: string; iade: number; saglam: number; hasarli: number; hasar_orani: number }[];
   sebepler: { sebep: string; adet: number }[];
+  sebepKodlari: { kod: string; adet: number; gelmedi: number }[];
+  gelmeyen: { id: number; kanal: string; siparis_no: string; musteri_ad: string | null;
+              sebep: string; sebep_kod: string | null; kargo_firma: string | null;
+              kargo_takip: string | null; giden_takip: string | null;
+              iade_tarihi: string; bekleyen_gun: string; odenen: string | null;
+              kalemler: { urun: string; koli: number }[] }[];
+  gelmeyenOzet: { adet: number; tutar: number; gecikmis: number };
 }
 
 export const fetchKargoRapor = (from: string, to: string) =>

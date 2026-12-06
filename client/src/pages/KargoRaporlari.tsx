@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { fetchKargoRapor } from '../api/ecommerce';
 import type { KargoRapor } from '../api/ecommerce';
-import { formatNum, formatPct } from '../utils/formatters';
+import { formatNum, formatPct, formatTL } from '../utils/formatters';
 import KPICard from '../components/common/KPICard';
 import LoadingSkeleton from '../components/common/LoadingSkeleton';
 
@@ -18,6 +18,18 @@ const SEBEP_AD: Record<string, string> = {
   musteri_iadesi: 'Müşteri iadesi',
   teslim_edilemedi: 'Teslim edilemedi',
   diger: 'Diğer',
+};
+
+// Trendyol'un kendi talep kodları. Bilinmeyen kod olduğu gibi gösteriliyor —
+// uydurma çeviri yapmaktansa ham kodu göstermek doğru.
+const KOD_AD: Record<string, string> = {
+  COMPENSATION: 'Bedel iadesi',
+  UNDELIVERED: 'Teslim edilemedi',
+  WRONGORDER: 'Yanlış sipariş',
+  ABANDON: 'Vazgeçti',
+  BETTERPRICE: 'Daha ucuz buldu',
+  UNSUPPLIED: 'Tedarik edilemedi',
+  DAMAGEDITEM: 'Hasarlı ürün',
 };
 
 const sayi = (v: string | number | null | undefined) => {
@@ -95,6 +107,65 @@ export default function KargoRaporlari() {
             <KPICard label="İade İşaretli" value={formatNum(o!.iade_isaretli)}
                      sub={formatPct(iadeOrani)} color="#C0392B" />
           </div>
+
+          {/* İade açıldı ama gelmedi — asıl kayıp kalemi */}
+          <Bolum
+            baslik={`İade Açıldı, Gelmedi · ${veri.gelmeyenOzet.adet}`}
+            aciklama="Pazaryerinde iade açılmış ama paket henüz elinize ulaşmamış. Dönemden bağımsız.">
+            {veri.gelmeyen.length === 0 ? (
+              <div className="p-4 text-xs text-green-700">✅ Bekleyen iade yok.</div>
+            ) : (
+              <>
+                <div className="p-4 grid grid-cols-3 gap-3 border-b border-gray-100">
+                  <div>
+                    <div className="text-[10px] text-gray-500 uppercase tracking-wide">Bekleyen</div>
+                    <div className="text-2xl font-bold text-gray-800">{formatNum(veri.gelmeyenOzet.adet)}</div>
+                  </div>
+                  <div>
+                    <div className="text-[10px] text-gray-500 uppercase tracking-wide">Tutar</div>
+                    <div className="text-2xl font-bold text-red-600">{formatTL(veri.gelmeyenOzet.tutar)}</div>
+                  </div>
+                  <div>
+                    <div className="text-[10px] text-gray-500 uppercase tracking-wide">14 günü aşan</div>
+                    <div className="text-2xl font-bold text-amber-600">{formatNum(veri.gelmeyenOzet.gecikmis)}</div>
+                  </div>
+                </div>
+                <div className="divide-y divide-gray-100 max-h-96 overflow-y-auto">
+                  {veri.gelmeyen.map(g => {
+                    const bek = sayi(g.bekleyen_gun) ?? 0;
+                    return (
+                      <div key={g.id} className="p-3 md:px-5 flex items-start justify-between gap-3">
+                        <div className="min-w-0">
+                          <div className="text-sm font-medium text-gray-800 truncate">
+                            {g.musteri_ad || 'İsim yok'}
+                            <span className="text-gray-400 font-normal"> · {g.siparis_no}</span>
+                          </div>
+                          <div className="text-xs text-gray-500">
+                            {g.sebep_kod ? (KOD_AD[g.sebep_kod] || g.sebep_kod) : (SEBEP_AD[g.sebep] || g.sebep)}
+                            {g.kalemler.length > 0 &&
+                              ` · ${g.kalemler.map(x => `${x.urun} ${x.koli} koli`).join(', ')}`}
+                          </div>
+                          {/* İade kargosunun numarası henüz oluşmamış olabilir */}
+                          <div className="font-mono text-[12px] text-gray-700">
+                            {g.kargo_takip
+                              ? `iade: ${g.kargo_takip}`
+                              : <span className="font-sans text-gray-400">iade kargo no henüz yok</span>}
+                          </div>
+                        </div>
+                        <div className="text-right whitespace-nowrap">
+                          <div className={`text-lg font-bold ${bek > 14 ? 'text-red-600' : 'text-gray-700'}`}>{bek}</div>
+                          <div className="text-[10px] text-gray-400">gündür<br />bekliyor</div>
+                          {g.odenen && (
+                            <div className="text-[11px] text-gray-500 mt-1">{formatTL(sayi(g.odenen) ?? 0)}</div>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </>
+            )}
+          </Bolum>
 
           {/* ŞU AN müdahale gerektirenler — en üstte, dönem filtresinden bağımsız */}
           <Bolum baslik={`Takılan Gönderiler · ${veri.takilan.length}`}
@@ -256,6 +327,28 @@ export default function KargoRaporlari() {
               ))}
               {!veri.sebepler.length && <span className="text-xs text-gray-400">Kayıt yok.</span>}
             </div>
+            {veri.sebepKodlari.length > 0 && (
+              <div className="px-4 pb-4">
+                <div className="text-[10px] text-gray-500 uppercase tracking-wide mb-2">
+                  Trendyol talep kodu
+                </div>
+                <table className="w-full text-sm">
+                  <tbody>
+                    {veri.sebepKodlari.map(x => (
+                      <tr key={x.kod} className="border-t border-gray-100">
+                        <td className="py-2">{KOD_AD[x.kod] || x.kod}</td>
+                        <td className="py-2 text-right text-gray-500">{formatNum(x.adet)}</td>
+                        <td className="py-2 text-right w-28">
+                          {x.gelmedi > 0
+                            ? <span className="text-red-600">{formatNum(x.gelmedi)} gelmedi</span>
+                            : <span className="text-green-700">hepsi geldi</span>}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
           </Bolum>
 
           <div className="text-xs text-gray-400 px-1">
