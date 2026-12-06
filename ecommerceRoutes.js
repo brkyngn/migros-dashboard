@@ -1462,6 +1462,21 @@ function iadeRoutes(pool) {
   });
 
   // sayımlarını da sıfırlamayı gerektirir, o ayrı bir karar.
+  router.post('/iade/:id/geldi', async (req, res) => {
+    try {
+      const r = await pool.query(`
+        UPDATE iade_kayit SET durum='geldi', geldi_at=NOW(),
+               kargo_firma=COALESCE($2, kargo_firma)
+         WHERE id=$1 AND durum='bekliyor' RETURNING id, durum`,
+        [req.params.id, req.body?.kargo_firma || null]);
+      if (!r.rows.length) return res.status(409).json({ error: 'Kayıt bekliyor durumunda değil' });
+      res.json(r.rows[0]);
+    } catch (e) {
+      console.error('iade/geldi:', e.message);
+      res.status(500).json({ error: e.message });
+    }
+  });
+
   router.post('/iade/:id/geri-al', async (req, res) => {
     try {
       const r = await pool.query(`
