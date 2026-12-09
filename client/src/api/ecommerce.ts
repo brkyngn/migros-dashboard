@@ -127,6 +127,9 @@ export interface IadeKayit {
   olusturan: string | null; isleyen: string | null;
   geldi_at: string | null; islendi_at: string | null;
   aciklama: string | null; olusturuldu_t: string;
+  // Sunucudan metin olarak da geliyor: kartta saatiyle gösteriliyor ve
+  // İşlendi sekmesinin sıralama ölçütü bu.
+  islendi_at_t: string | null; geldi_at_t: string | null;
   kalemler: IadeKalem[];
 }
 

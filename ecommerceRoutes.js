@@ -1680,8 +1680,18 @@ function iadeRoutes(pool) {
       // bekleyen paketleri gözden kaçırtıyor.
       const haric = req.query.haric;
       const limit = Math.min(parseInt(req.query.limit, 10) || 100, 500);
+      // İşlendi sekmesinde sıralama ölçütü İŞLENME anı olmalı. Kayıt sırası
+      // (olusturuldu) iadenin ne zaman bitirildiğini söylemiyor: haftalardır
+      // bekleyen bir kayıt bugün işlenince listenin dibinde kalıyordu, yani
+      // "en son ne yaptım" sorusunun cevabı görünmüyordu.
+      // Değer sabit listeden seçiliyor, sorguya kullanıcı metni girmiyor.
+      const sira = durum === 'islendi'
+        ? 'COALESCE(i.islendi_at, i.olusturuldu) DESC'
+        : 'i.olusturuldu DESC';
       const r = await pool.query(`
         SELECT i.*, i.olusturuldu::text AS olusturuldu_t,
+               i.islendi_at::text AS islendi_at_t,
+               i.geldi_at::text    AS geldi_at_t,
                COALESCE(json_agg(json_build_object(
                  'sku', k.sku, 'urun', k.urun, 'koli_adedi', k.koli_adedi,
                  'kutu_toplam', k.kutu_toplam, 'kutu_saglam', k.kutu_saglam,
@@ -1692,7 +1702,7 @@ function iadeRoutes(pool) {
          WHERE ($1::text IS NULL OR i.durum = $1)
            AND ($3::text IS NULL OR i.durum <> $3)
          GROUP BY i.id
-         ORDER BY i.olusturuldu DESC
+         ORDER BY ${sira}
          LIMIT $2`, [durum || null, limit, haric || null]);
 
       const sayim = await pool.query(

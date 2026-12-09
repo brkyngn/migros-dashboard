@@ -25,6 +25,12 @@ const KANAL_AD: Record<string, string> = { trendyol: 'Trendyol', shopify: 'Kitty
 const tarihTR = (s: string | null) =>
   s ? new Date(s).toLocaleDateString('tr-TR', { day: 'numeric', month: 'short', year: '2-digit' }) : '—';
 
+// İşlenme anı saatiyle gösteriliyor: aynı gün içinde onlarca koli işleniyor,
+// yalnız gün yazarsak sıralamanın neye göre olduğu kartta okunmuyor.
+const anTR = (s: string | null) =>
+  s ? new Date(s).toLocaleString('tr-TR',
+    { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) : '—';
+
 function DurumRozeti({ durum }: { durum: string }) {
   const d = DURUMLAR.find(x => x.id === durum);
   return (
@@ -216,7 +222,8 @@ function IadeKarti({ k, guncelle, havuzYenile }: {
       await iadeIslemIptal(k.id);
       setHasar({}); setEksikKoli({}); setKoliAsamasi(cokKoli);
       guncelle(k.durum, {
-        ...k, durum: 'bekliyor', geldi_at: null, islendi_at: null, isleyen: null,
+        ...k, durum: 'bekliyor', geldi_at: null, geldi_at_t: null,
+        islendi_at: null, islendi_at_t: null, isleyen: null,
         kalemler: k.kalemler.map(x => ({ ...x, kutu_saglam: 0, kutu_hasarli: 0, gelen_koli: null })),
       });
       havuzYenile();
@@ -233,7 +240,10 @@ function IadeKarti({ k, guncelle, havuzYenile }: {
         gelen_koli: gelenKoli(x),
       })));
       guncelle(k.durum, {
+        // Sunucu aynı anı islendi_at olarak yazıyor; listeyi yeniden
+        // çekmeden kartın tarihi görünsün diye ikisini de tazeliyoruz.
         ...k, durum: 'islendi', islendi_at: new Date().toISOString(),
+        islendi_at_t: new Date().toISOString(),
         kalemler: r.kalemler,
       });
       havuzYenile();   // havuz listenin ÜSTÜNDE, yalnız o değişiyor
@@ -290,10 +300,25 @@ function IadeKarti({ k, guncelle, havuzYenile }: {
                 hangisi olduğu belli olsun diye işaretliyoruz. */}
             {!k.iade_tarihi && <span className="text-gray-400"> ({tarihTR(k.olusturuldu_t)} tarandı)</span>}
           </span>
-          {k.durum === 'islendi' && (
-            <span className="text-green-700 font-medium">
-              {saglamToplam} sağlam · {hasarliToplam} hasarlı
+          {/* Kaydın bizde açıldığı gün: iade tarihi zaten yazıldığında
+              yukarıda tekrar edilmiyor. */}
+          {k.durum === 'islendi' && k.iade_tarihi && (
+            <span className="text-gray-500">
+              Kayıt <b className="text-gray-700">{tarihTR(k.olusturuldu_t)}</b>
             </span>
+          )}
+          {k.durum === 'islendi' && (
+            <>
+              {/* Listenin sıralama ölçütü bu; kartta görünmezse sıra
+                  keyfi duruyor. */}
+              <span className="text-gray-500">
+                İşlendi <b className="text-gray-700">{anTR(k.islendi_at_t || k.islendi_at)}</b>
+                {k.isleyen && <span className="text-gray-400"> · {k.isleyen}</span>}
+              </span>
+              <span className="text-green-700 font-medium">
+                {saglamToplam} sağlam · {hasarliToplam} hasarlı
+              </span>
+            </>
           )}
         </div>
 
